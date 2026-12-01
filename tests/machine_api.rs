@@ -88,7 +88,7 @@ impl Harness {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let app = if cfg!(debug_assertions) {
-            "herdr-dev"
+            "ring-dev"
         } else {
             "herdr"
         };

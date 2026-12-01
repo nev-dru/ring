@@ -126,7 +126,12 @@ impl ClientShellState {
                     self.collapsed_groups_for_endpoint(&endpoint.endpoint_id)
                         .unwrap_or(&empty_collapsed_groups)
                 };
-                render::workspace_entries(snapshot, collapsed_groups)
+                if self.ring_active() {
+                    // Walk the order the Ring-grouped sidebar draws, hidden members included.
+                    render::ring_space_display(snapshot, &self.collapsed_groups).order
+                } else {
+                    render::workspace_entries(snapshot, collapsed_groups)
+                }
             };
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {

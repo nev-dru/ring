@@ -226,7 +226,7 @@ pub(crate) fn render_sidebar(
             .add_modifier(Modifier::BOLD),
     );
 
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let display = ring_space_display(snapshot, state.collapsed_groups);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -236,10 +236,12 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
+    let row_heights = display
+        .rows
         .iter()
-        .map(|entry| {
-            snapshot
+        .map(|row| match row {
+            SpaceRow::Header(_) | SpaceRow::Note(_) => 1,
+            SpaceRow::Entry(entry) => snapshot
                 .workspaces
                 .get(entry.index)
                 .map(|workspace| {
@@ -253,17 +255,11 @@ pub(crate) fn render_sidebar(
                     .max(1)
                     .min(u16::MAX as usize) as u16
                 })
-                .unwrap_or(1)
+                .unwrap_or(1),
         })
         .collect::<Vec<_>>();
-    let gaps = entries
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            entries
-                .get(index + 1)
-                .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
-        })
+    let gaps = (0..display.rows.len())
+        .map(|index| display.gap_after(index, config.spaces.row_gap))
         .collect::<Vec<_>>();
     let mut metrics = super::scroll::list_scroll_metrics(
         &row_heights,
@@ -272,10 +268,9 @@ pub(crate) fn render_sidebar(
         *state.workspace_scroll,
     );
     if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
-            .iter()
-            .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
+        if let Some(target) = display.rows.iter().position(
+            |row| matches!(row, SpaceRow::Entry(entry) if snapshot.workspaces[entry.index].focused),
+        ) {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
                 &row_heights,
                 &gaps,
@@ -299,7 +294,37 @@ pub(crate) fn render_sidebar(
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let mut y = body.y;
-    for (entry_position, entry) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+    for (row_position, row) in display
+        .rows
+        .iter()
+        .enumerate()
+        .skip(*state.workspace_scroll)
+    {
+        let entry = match row {
+            SpaceRow::Header(section) | SpaceRow::Note(section) => {
+                if y >= body.bottom() {
+                    break;
+                }
+                let rect = Rect::new(body.x, y, content_width, 1);
+                let section = &display.layout.sections[*section];
+                if matches!(row, SpaceRow::Header(_)) {
+                    render_ring_group_header(buffer, rect, section, config);
+                    hits.ring_headers.push(RingHeaderHit {
+                        panel: ring_groups::Panel::Spaces,
+                        id: section.id.clone(),
+                        label: section.label.clone(),
+                        note: section.note.clone(),
+                        area: rect,
+                        collapsed: section.collapsed,
+                    });
+                } else {
+                    render_ring_group_note(buffer, rect, section, palette);
+                }
+                y = y.saturating_add(1);
+                continue;
+            }
+            SpaceRow::Entry(entry) => entry,
+        };
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
@@ -310,6 +335,7 @@ pub(crate) fn render_sidebar(
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
+        let content = ring_grouped_content(rect, display.layout.show_headers);
         let selected = state.selected_workspace_id.is_some_and(|target| {
             target.matches(state.active_endpoint_id, &workspace.workspace_id)
         });
@@ -321,9 +347,10 @@ pub(crate) fn render_sidebar(
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
         }
+        render_ring_guide(buffer, rect, content, palette);
         render_workspace_rows(
             buffer,
-            rect,
+            content,
             status,
             config.status_indicators,
             entry,
@@ -349,10 +376,7 @@ pub(crate) fn render_sidebar(
             indented: entry.indented,
             group_toggle,
         });
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
-        y = y.saturating_add(row_height + gap);
+        y = y.saturating_add(row_height + display.gap_after(row_position, config.spaces.row_gap));
     }
 
     if show_scrollbar {
@@ -361,7 +385,22 @@ pub(crate) fn render_sidebar(
         super::scroll::render_list_scrollbar(buffer, track, metrics, palette);
     }
 
-    if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
+    let ring_drop_header = state.ring_drop_header_row.and_then(|row| {
+        hits.ring_headers
+            .iter()
+            .find(|hit| hit.panel == ring_groups::Panel::Spaces && hit.area.y == row)
+            .map(|hit| hit.area)
+    });
+    if let Some(header) = ring_drop_header {
+        // Dropping here changes the space's group: light up the receiving header.
+        buffer.set_style(
+            header,
+            Style::default()
+                .fg(palette.accent)
+                .bg(palette.surface1)
+                .add_modifier(Modifier::BOLD),
+        );
+    } else if let Some(row) = state.workspace_drop_indicator_row.filter(|row| {
         *row >= workspace_area.y.saturating_add(1)
             && *row < workspace_area.bottom().saturating_sub(1)
     }) {
@@ -430,12 +469,55 @@ pub(crate) fn render_sidebar(
         }
     }
 
+    // Ring's key hint takes the sidebar's last row, beside the collapse toggle. When the
+    // brain has something to announce (a `ring_notice` token on a space, such as
+    // "3 to sweep"), the first such notice is drawn before the hint, brighter than it.
+    let hint = config.ring_hint.trim();
+    let notice = snapshot.workspaces.iter().find_map(|workspace| {
+        workspace
+            .tokens
+            .iter()
+            .find(|(name, value)| name == "ring_notice" && !value.trim().is_empty())
+            .map(|(_, value)| value.trim().to_string())
+    });
+    let has_row = !hint.is_empty() || notice.is_some();
+    let detail_area = if has_row && detail_area.height > 4 && area.width > 6 {
+        let row = detail_area.bottom().saturating_sub(1);
+        let dim = Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::DIM);
+        let mut x = area.x.saturating_add(1);
+        let mut room = area.width.saturating_sub(4);
+        let mut put = |text: &str, style: Style| {
+            let text = crate::ui::truncate_end(text, room as usize);
+            put_text(buffer, x, row, room, &text, style);
+            let used = (unicode_width::UnicodeWidthStr::width(text.as_str()) as u16).min(room);
+            x = x.saturating_add(used);
+            room -= used;
+        };
+        if let Some(notice) = &notice {
+            put(notice, Style::default().fg(palette.yellow));
+            if !hint.is_empty() {
+                put(" · ", dim);
+            }
+        }
+        put(hint, dim);
+        Rect::new(
+            detail_area.x,
+            detail_area.y,
+            detail_area.width,
+            detail_area.height - 1,
+        )
+    } else {
+        detail_area
+    };
     super::render_agent_panel(
         buffer,
         detail_area,
         snapshot,
         config,
         state.agent_scroll,
+        state.collapsed_groups,
         hits,
     );
 
@@ -784,5 +866,200 @@ pub(in crate::client::shell) fn render_workspace_rows(
                 buffer[(x, y)].set_bg(background);
             }
         }
+    }
+}
+
+/// One drawn row of the spaces panel when Ring groups are in play.
+#[derive(Clone, Copy)]
+pub(in crate::client::shell) enum SpaceRow {
+    /// A group header; the index is into `SpaceDisplay::layout.sections`.
+    Header(usize),
+    /// A group's description line.
+    Note(usize),
+    Entry(WorkspaceEntry),
+}
+
+/// The spaces panel as Ring arranges it: stock entries, bucketed into groups.
+pub(in crate::client::shell) struct SpaceDisplay {
+    pub(in crate::client::shell) layout: ring_groups::Layout,
+    /// What is drawn, top to bottom.
+    pub(in crate::client::shell) rows: Vec<SpaceRow>,
+    /// Every space in display order, including ones a collapsed group hides. Keyboard
+    /// navigation walks this, so a hidden space is still reachable.
+    pub(in crate::client::shell) order: Vec<WorkspaceEntry>,
+}
+
+impl SpaceDisplay {
+    /// Blank rows after row `index`: between spaces and before a group header, never inside a
+    /// header block.
+    pub(in crate::client::shell) fn gap_after(&self, index: usize, row_gap: u16) -> u16 {
+        if !matches!(self.rows.get(index), Some(SpaceRow::Entry(_))) {
+            return 0;
+        }
+        match self.rows.get(index + 1) {
+            Some(SpaceRow::Entry(next)) => u16::from(!next.indented) * row_gap,
+            Some(SpaceRow::Header(_)) => row_gap,
+            _ => 0,
+        }
+    }
+}
+
+/// Arrange the stock space entries into Ring groups. With no `ring_group` token anywhere the
+/// result is the stock entries in stock order and no header rows.
+pub(in crate::client::shell) fn ring_space_display(
+    snapshot: &ClientShellSnapshot,
+    collapsed_groups: &HashSet<String>,
+) -> SpaceDisplay {
+    let entries = workspace_entries(snapshot, collapsed_groups);
+    let mut leader = None;
+    let members = entries
+        .iter()
+        .enumerate()
+        .map(|(position, entry)| {
+            // A linked worktree child sits under its parent and follows the parent's group.
+            if !entry.indented {
+                leader = Some(position);
+            }
+            let workspace = &snapshot.workspaces[entry.index];
+            ring_groups::Member {
+                tokens: &workspace.tokens,
+                status: displayed_workspace_status(snapshot, workspace, collapsed_groups),
+                focused: workspace.focused,
+                follows: entry.indented.then_some(leader).flatten(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let layout = ring_groups::layout(ring_groups::Panel::Spaces, &members, collapsed_groups);
+    let mut rows = Vec::with_capacity(entries.len() + layout.sections.len() * 2);
+    let mut order = Vec::with_capacity(entries.len());
+    for (index, section) in layout.sections.iter().enumerate() {
+        if layout.show_headers {
+            rows.push(SpaceRow::Header(index));
+            if section.note.is_some() {
+                rows.push(SpaceRow::Note(index));
+            }
+        }
+        rows.extend(
+            section
+                .visible
+                .iter()
+                .map(|member| SpaceRow::Entry(entries[*member])),
+        );
+        order.extend(section.members.iter().map(|member| entries[*member]));
+    }
+    SpaceDisplay {
+        layout,
+        rows,
+        order,
+    }
+}
+
+/// ` ▾ name  3 ●`: arrow, name, member count and the most urgent status in the group.
+pub(in crate::client::shell) fn render_ring_group_header(
+    buffer: &mut Buffer,
+    rect: Rect,
+    section: &ring_groups::Section,
+    config: &ClientShellConfig,
+) {
+    let palette = &config.palette;
+    let arrow = if section.collapsed { "▸" } else { "▾" };
+    let icon = super::super::status_icon(section.urgent, config.status_indicators);
+    let tail = format!("  {} ", section.members.len());
+    let reserved = display_width(&tail) + display_width(icon) + 3;
+    let label = crate::ui::truncate_end(
+        &section.label,
+        (rect.width as usize).saturating_sub(reserved as usize),
+    );
+    let head = format!(" {arrow} {label}{tail}");
+    let quiet = Style::default()
+        .fg(palette.overlay0)
+        .add_modifier(Modifier::BOLD);
+    put_text(buffer, rect.x, rect.y, rect.width, &head, quiet);
+    if section.id != ring_groups::GroupId::Ungrouped {
+        // A real group's name stands out from the spaces and agents listed under it.
+        put_text(
+            buffer,
+            rect.x.saturating_add(3),
+            rect.y,
+            rect.width.saturating_sub(3),
+            &label,
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+    let icon_x = rect.x.saturating_add(display_width(&head));
+    if icon_x < rect.right() {
+        put_text(
+            buffer,
+            icon_x,
+            rect.y,
+            rect.right() - icon_x,
+            icon,
+            Style::default().fg(super::super::status_color(section.urgent, palette)),
+        );
+    }
+}
+
+/// A group's description: one dim line under its header, cut with an ellipsis.
+pub(in crate::client::shell) fn render_ring_group_note(
+    buffer: &mut Buffer,
+    rect: Rect,
+    section: &ring_groups::Section,
+    palette: &Palette,
+) {
+    let Some(note) = section.note.as_deref() else {
+        return;
+    };
+    let content = ring_grouped_content(rect, true);
+    render_ring_guide(buffer, rect, content, palette);
+    let text = crate::ui::truncate_end(note, (content.width as usize).saturating_sub(1));
+    put_text(
+        buffer,
+        content.x.saturating_add(1),
+        rect.y,
+        content.width.saturating_sub(1),
+        &text,
+        Style::default()
+            .fg(palette.overlay0)
+            .add_modifier(Modifier::DIM),
+    );
+}
+
+/// Columns a grouped row gives up on its left for the guide line.
+const RING_GUIDE_WIDTH: u16 = 2;
+
+/// Where a row's own content goes once groups are shown: to the right of the guide line.
+pub(in crate::client::shell) fn ring_grouped_content(rect: Rect, grouped: bool) -> Rect {
+    if !grouped || rect.width <= RING_GUIDE_WIDTH + 4 {
+        return rect;
+    }
+    Rect::new(
+        rect.x + RING_GUIDE_WIDTH,
+        rect.y,
+        rect.width - RING_GUIDE_WIDTH,
+        rect.height,
+    )
+}
+
+/// The vertical line that ties a group's rows to its header, drawn under the header's arrow.
+pub(in crate::client::shell) fn render_ring_guide(
+    buffer: &mut Buffer,
+    rect: Rect,
+    content: Rect,
+    palette: &Palette,
+) {
+    if content.x == rect.x {
+        return;
+    }
+    for y in rect.y..rect.bottom() {
+        put_text(
+            buffer,
+            rect.x.saturating_add(1),
+            y,
+            1,
+            "│",
+            Style::default().fg(palette.surface_dim),
+        );
     }
 }

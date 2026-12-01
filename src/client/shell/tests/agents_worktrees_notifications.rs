@@ -741,6 +741,14 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
         row: first.y,
         modifiers: KeyModifiers::empty(),
     })]);
+    // Ring: an agent row focuses on release, so a drag to another group does not also focus it.
+    assert!(click.actions.is_empty(), "press alone must not focus");
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: first.x,
+        row: first.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
     let [ClientShellAction::Endpoint { request, .. }] = &click.actions[..] else {
         panic!("agent row should focus through endpoint API");
     };

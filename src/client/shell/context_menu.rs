@@ -4,8 +4,11 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
+        let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -79,7 +82,29 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+            ClientContextMenuTarget::Agent => Vec::new(),
+            ClientContextMenuTarget::RingHeader => {
+                vec![item("Edit group...", Action::RingEditGroup)]
+            }
+        };
+        if let Some(ring) = self.ring.as_ref().filter(|ring| ring.row.is_some()) {
+            items.extend(ring.groups.iter().enumerate().map(|(index, group)| {
+                ClientContextMenuItem {
+                    label: if group.id == ring.current {
+                        format!("✓ In {}", group.label)
+                    } else {
+                        format!("Move to {}", group.label)
+                    }
+                    .into(),
+                    action: Action::RingMoveToGroup(index),
+                }
+            }));
+            items.push(item("New group...", Action::RingNewGroup));
+            if ring.current != ring_groups::GroupId::Ungrouped {
+                items.push(item("Remove from group", Action::RingUngroup));
+            }
         }
+        items
     }
 }
 
@@ -104,6 +129,19 @@ impl ClientShellState {
                     })
                 })
         });
+        // A linked worktree child follows its parent's group, so it gets no group items.
+        let ring = (!worktree.is_some_and(|worktree| worktree.is_linked_worktree))
+            .then(|| {
+                self.ring_menu(
+                    ring_groups::Panel::Spaces,
+                    Some(ring_groups::Target::Workspace(workspace_id.clone())),
+                    ring_groups::group_id(ring_groups::token(
+                        &workspace.tokens,
+                        ring_groups::TOKEN_GROUP,
+                    )),
+                )
+            })
+            .flatten();
         let close_group = super::sidebar::workspace_close_is_group(snapshot, workspace);
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
@@ -120,6 +158,8 @@ impl ClientShellState {
             x,
             y,
             highlighted: 0,
+            scroll: 0,
+            ring,
         }));
     }
 
@@ -139,6 +179,8 @@ impl ClientShellState {
             x,
             y,
             highlighted: 0,
+            scroll: 0,
+            ring: None,
         }));
     }
 
@@ -164,10 +206,13 @@ impl ClientShellState {
             x,
             y,
             highlighted: 0,
+            scroll: 0,
+            ring: None,
         }));
     }
 
     pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
+        let visible = self.hits.context_menu_rows.len().max(1);
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
         };
@@ -177,6 +222,255 @@ impl ClientShellState {
         }
         menu.highlighted = (menu.highlighted as isize + delta)
             .clamp(0, item_count.saturating_sub(1) as isize) as usize;
+        // Keep the highlighted item among the rows the last frame had room for.
+        if menu.highlighted < menu.scroll {
+            menu.scroll = menu.highlighted;
+        } else if menu.highlighted >= menu.scroll + visible {
+            menu.scroll = menu.highlighted + 1 - visible;
+        }
+    }
+
+    /// Ring's keyboard toggle. With `all` false it collapses or expands the groups holding the
+    /// focused space and the focused agent. With `all` true it expands every group when any is
+    /// collapsed, and collapses them all otherwise. Works without the mouse.
+    pub(super) fn ring_toggle_groups(&mut self, all: bool, outcome: &mut ClientShellInput) {
+        if !self.ring_active() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return;
+        };
+        let focused_space = snapshot.workspaces.iter().find(|space| space.focused);
+        let focused_agent = snapshot.agents.iter().find(|agent| agent.focused);
+        let mut keys = Vec::new();
+        for panel in [ring_groups::Panel::Spaces, ring_groups::Panel::Agents] {
+            let groups = self.ring_group_infos(panel);
+            if groups.is_empty() {
+                continue; // no named groups: this panel shows no headers
+            }
+            if all {
+                keys.extend(
+                    groups
+                        .iter()
+                        .map(|group| ring_groups::collapse_key(panel, &group.id)),
+                );
+                keys.push(ring_groups::collapse_key(
+                    panel,
+                    &ring_groups::GroupId::Ungrouped,
+                ));
+                continue;
+            }
+            let tokens = match panel {
+                ring_groups::Panel::Spaces => focused_space.map(|space| space.tokens.as_slice()),
+                ring_groups::Panel::Agents => focused_agent.map(|agent| agent.tokens.as_slice()),
+            };
+            if let Some(tokens) = tokens {
+                let id =
+                    ring_groups::group_id(ring_groups::token(tokens, ring_groups::TOKEN_GROUP));
+                keys.push(ring_groups::collapse_key(panel, &id));
+            }
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let any_collapsed = keys.iter().any(|key| self.collapsed_groups.contains(key));
+        if all {
+            if any_collapsed {
+                self.collapsed_groups
+                    .retain(|key| !key.starts_with("ring:") && !key.starts_with("ring-agents:"));
+            } else {
+                self.collapsed_groups.extend(keys);
+            }
+        } else {
+            for key in keys {
+                if !self.collapsed_groups.remove(&key) {
+                    self.collapsed_groups.insert(key);
+                }
+            }
+        }
+        outcome.repaint = true;
+        self.persist_chrome_preferences(outcome);
+    }
+
+    /// The Ring groups of a panel, with their members, in display order.
+    fn ring_group_infos(&self, panel: ring_groups::Panel) -> Vec<RingGroupInfo> {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return Vec::new();
+        };
+        let (layout, members): (_, Vec<ring_groups::Target>) = match panel {
+            ring_groups::Panel::Spaces => {
+                let entries = render::workspace_entries(snapshot, &self.collapsed_groups);
+                (
+                    render::ring_space_display(snapshot, &self.collapsed_groups).layout,
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            ring_groups::Target::Workspace(
+                                snapshot.workspaces[entry.index].workspace_id.clone(),
+                            )
+                        })
+                        .collect(),
+                )
+            }
+            ring_groups::Panel::Agents => {
+                let (layout, agents) = super::agent_sidebar::ring_agent_layout(
+                    snapshot,
+                    self.config.agent_panel_sort,
+                    &self.collapsed_groups,
+                );
+                (
+                    layout,
+                    agents
+                        .iter()
+                        .map(|agent| ring_groups::Target::Pane(agent.pane_id.clone()))
+                        .collect(),
+                )
+            }
+        };
+        layout
+            .sections
+            .into_iter()
+            .filter(|section| section.id != ring_groups::GroupId::Ungrouped)
+            .map(|section| RingGroupInfo {
+                id: section.id,
+                label: section.label,
+                note: section.note,
+                members: section
+                    .members
+                    .iter()
+                    .map(|member| members[*member].clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Ring's group items for a menu. `None` with a second machine connected, where the sidebar
+    /// shows no groups.
+    fn ring_menu(
+        &self,
+        panel: ring_groups::Panel,
+        row: Option<ring_groups::Target>,
+        current: ring_groups::GroupId,
+    ) -> Option<RingMenu> {
+        self.ring_active().then(|| RingMenu {
+            panel,
+            row,
+            current,
+            groups: self.ring_group_infos(panel),
+        })
+    }
+
+    pub(super) fn open_agent_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
+        let Some(current) = self.snapshot.as_deref().and_then(|snapshot| {
+            snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == pane_id)
+                .map(|agent| {
+                    ring_groups::group_id(ring_groups::token(
+                        &agent.tokens,
+                        ring_groups::TOKEN_GROUP,
+                    ))
+                })
+        }) else {
+            return;
+        };
+        let Some(ring) = self.ring_menu(
+            ring_groups::Panel::Agents,
+            Some(ring_groups::Target::Pane(pane_id)),
+            current,
+        ) else {
+            return;
+        };
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Agent,
+            x,
+            y,
+            highlighted: 0,
+            scroll: 0,
+            ring: Some(ring),
+        }));
+    }
+
+    /// The menu of a named group header: edit its name and description.
+    pub(super) fn open_ring_header_menu(
+        &mut self,
+        panel: ring_groups::Panel,
+        id: ring_groups::GroupId,
+        x: u16,
+        y: u16,
+    ) {
+        if id == ring_groups::GroupId::Ungrouped {
+            return;
+        }
+        let Some(ring) = self.ring_menu(panel, None, id) else {
+            return;
+        };
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::RingHeader,
+            x,
+            y,
+            highlighted: 0,
+            scroll: 0,
+            ring: Some(ring),
+        }));
+    }
+
+    fn activate_ring_context_action(
+        &mut self,
+        ring: Option<RingMenu>,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        const EDITOR_TITLE: &str = "group: name | description";
+        let Some(ring) = ring else {
+            return;
+        };
+        match (action, ring.row) {
+            (ClientContextMenuAction::RingMoveToGroup(index), Some(row)) => {
+                if let Some(group) = ring
+                    .groups
+                    .get(index)
+                    .filter(|group| group.id != ring.current)
+                {
+                    self.push_endpoint_method(
+                        ring_groups::group_request(&row, Some(&group.label), group.note.as_deref()),
+                        outcome,
+                    );
+                }
+            }
+            (ClientContextMenuAction::RingUngroup, Some(row)) => {
+                self.push_endpoint_method(ring_groups::group_request(&row, None, None), outcome);
+            }
+            (ClientContextMenuAction::RingNewGroup, Some(row)) => {
+                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                    title: EDITOR_TITLE,
+                    input: TextEditor::new("", false),
+                    target: ClientRenameTarget::RingGroup {
+                        panel: ring.panel,
+                        members: vec![row],
+                        creating: true,
+                    },
+                }));
+            }
+            (ClientContextMenuAction::RingEditGroup, None) => {
+                if let Some(group) = ring.groups.iter().find(|group| group.id == ring.current) {
+                    self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                        title: EDITOR_TITLE,
+                        input: TextEditor::new(
+                            &ring_groups::group_editor_line(&group.label, group.note.as_deref()),
+                            false,
+                        ),
+                        target: ClientRenameTarget::RingGroup {
+                            panel: ring.panel,
+                            members: group.members.clone(),
+                            creating: false,
+                        },
+                    }));
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn activate_context_menu_item(
@@ -191,6 +485,17 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        if matches!(
+            action,
+            ClientContextMenuAction::RingMoveToGroup(_)
+                | ClientContextMenuAction::RingNewGroup
+                | ClientContextMenuAction::RingUngroup
+                | ClientContextMenuAction::RingEditGroup
+        ) {
+            self.activate_ring_context_action(menu.ring, action, outcome);
+            outcome.repaint = true;
+            return;
+        }
         match menu.target {
             ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -215,6 +520,7 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Agent | ClientContextMenuTarget::RingHeader => {}
         }
         outcome.repaint = true;
     }

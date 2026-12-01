@@ -16,6 +16,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) sidebar_width: u16,
     pub(super) sidebar_min_width: u16,
     pub(super) sidebar_max_width: u16,
+    /// Ring: key hint line at the bottom of the sidebar; empty for none.
+    pub(super) ring_hint: String,
     pub(super) sidebar_start_collapsed: bool,
     pub(super) sidebar_collapsed_mode: SidebarCollapsedModeConfig,
     pub(super) mobile_width_threshold: u16,
@@ -85,6 +87,8 @@ pub(super) enum ClientMobileTarget {
 pub(super) struct ShellHitMap {
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
+    /// Ring group headers drawn this frame, in both sidebar panels.
+    pub(super) ring_headers: Vec<RingHeaderHit>,
     pub(super) workspace_body: Rect,
     pub(super) workspace_scrollbar: Rect,
     pub(super) workspace_scroll_metrics: Option<crate::pane::ScrollMetrics>,
@@ -152,6 +156,19 @@ pub(super) struct PaneHit {
     pub(super) sgr_pixel_mouse: bool,
     pub(super) pixel_width: u32,
     pub(super) pixel_height: u32,
+}
+
+/// Where a Ring group header was drawn. Kept apart from workspace hits so no reader of those has
+/// to tell a header from a real space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RingHeaderHit {
+    pub(super) panel: super::ring_groups::Panel,
+    pub(super) id: super::ring_groups::GroupId,
+    /// The group's name as shown, and its description: what a row dropped here takes on.
+    pub(super) label: String,
+    pub(super) note: Option<String>,
+    pub(super) area: Rect,
+    pub(super) collapsed: bool,
 }
 
 #[derive(Clone)]
@@ -302,6 +319,12 @@ pub(super) enum ClientRenameTarget {
     },
     Workspace {
         workspace_id: String,
+    },
+    /// Ring: the group editor. `creating` is true when it was opened by "New group...".
+    RingGroup {
+        panel: super::ring_groups::Panel,
+        members: Vec<super::ring_groups::Target>,
+        creating: bool,
     },
     NewTab {
         workspace_id: String,
@@ -526,6 +549,11 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    /// Ring: move the row to the group at this index of the menu's group list.
+    RingMoveToGroup(usize),
+    RingNewGroup,
+    RingUngroup,
+    RingEditGroup,
 }
 
 #[derive(Debug)]
@@ -549,6 +577,10 @@ pub(super) enum ClientContextMenuTarget {
         has_manual_label: bool,
         right_click_passthrough: bool,
     },
+    /// Ring: an agent row in the sidebar. Its menu holds only the group items.
+    Agent,
+    /// Ring: a group header.
+    RingHeader,
 }
 
 #[derive(Debug)]
@@ -557,10 +589,33 @@ pub(super) struct ClientContextMenuOverlay {
     pub(super) x: u16,
     pub(super) y: u16,
     pub(super) highlighted: usize,
+    /// Index of the first item drawn, for menus taller than the screen.
+    pub(super) scroll: usize,
+    /// Ring's group items for this menu, when it has any.
+    pub(super) ring: Option<RingMenu>,
+}
+
+/// What a menu needs to offer Ring's group actions.
+#[derive(Debug)]
+pub(super) struct RingMenu {
+    pub(super) panel: super::ring_groups::Panel,
+    /// The row the menu was opened on; `None` for a group header's own menu.
+    pub(super) row: Option<super::ring_groups::Target>,
+    /// The group the row is in, or the header's group.
+    pub(super) current: super::ring_groups::GroupId,
+    pub(super) groups: Vec<RingGroupInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RingGroupInfo {
+    pub(super) id: super::ring_groups::GroupId,
+    pub(super) label: String,
+    pub(super) note: Option<String>,
+    pub(super) members: Vec<super::ring_groups::Target>,
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 
@@ -881,6 +936,11 @@ pub(crate) struct ClientShellState {
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
+    /// Ring: an agent row pressed but not yet released (pane id, row). Releasing on the same
+    /// row focuses the agent; releasing under another group's header moves it there.
+    pub(super) ring_agent_press: Option<String>,
+    /// Ring: row of the group header a dragged space would join, lit while dragging.
+    pub(super) ring_drop_header: Option<u16>,
     pub(super) collapsed_groups: HashSet<String>,
     pub(super) remote_collapsed_groups: HashMap<ClientEndpointId, HashSet<String>>,
     pub(super) workspace_scroll: usize,
@@ -1055,6 +1115,8 @@ impl ClientShellState {
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
+            ring_agent_press: None,
+            ring_drop_header: None,
             collapsed_groups: preferences.collapsed_groups.into_iter().collect(),
             remote_collapsed_groups,
             workspace_scroll: 0,
@@ -1184,6 +1246,13 @@ impl ClientShellState {
         }
     }
 
+    /// Whether Ring's grouped sidebar is what is on screen: one machine, the full layout, and the
+    /// sidebar expanded. Everywhere else (a second machine, the mobile view, the icon sidebar)
+    /// order, keys and menus stay exactly as stock herdr.
+    pub(super) fn ring_active(&self) -> bool {
+        !self.multi_endpoint_active() && !self.mobile_layout_active() && !self.sidebar_collapsed
+    }
+
     pub(super) fn navigation_workspace_entries(
         &self,
         snapshot: &ClientShellSnapshot,
@@ -1191,6 +1260,9 @@ impl ClientShellState {
         let empty_collapsed_groups = HashSet::new();
         if self.mobile_layout_active() {
             render::workspace_entries(snapshot, &empty_collapsed_groups)
+        } else if self.ring_active() {
+            // Walk spaces in the order the Ring-grouped sidebar draws them.
+            render::ring_space_display(snapshot, &self.collapsed_groups).order
         } else {
             render::workspace_entries(
                 snapshot,
@@ -1209,7 +1281,19 @@ impl ClientShellState {
         {
             return;
         }
+        let single_machine = self.ring_active();
         let target = self.snapshot.as_deref().and_then(|snapshot| {
+            if single_machine {
+                // Scroll positions count drawn rows, which include Ring group headers. A space
+                // hidden in a collapsed group has no row yet; it is revealed once focused.
+                return render::ring_space_display(snapshot, &self.collapsed_groups)
+                    .rows
+                    .iter()
+                    .position(|row| {
+                        matches!(row, render::SpaceRow::Entry(entry)
+                            if snapshot.workspaces[entry.index].workspace_id == workspace_id)
+                    });
+            }
             self.navigation_workspace_entries(snapshot)
                 .iter()
                 .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
@@ -1246,6 +1330,8 @@ impl ClientShellState {
         self.chrome_drag = None;
         self.workspace_press = None;
         self.tab_press = None;
+        self.ring_agent_press = None;
+        self.ring_drop_header = None;
         self.workspace_scroll = 0;
         self.agent_scroll = 0;
         self.tab_scroll = 0;

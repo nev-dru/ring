@@ -403,6 +403,8 @@ pub struct Keybinds {
     pub resize_pane_up: ActionKeybinds,
     pub resize_pane_right: ActionKeybinds,
     pub toggle_sidebar: ActionKeybinds,
+    pub ring_toggle_group: ActionKeybinds,
+    pub ring_toggle_all_groups: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
 }
 
@@ -586,6 +588,8 @@ impl Config {
             resize_pane_up: empty_action!(),
             resize_pane_right: empty_action!(),
             toggle_sidebar: empty_action!(),
+            ring_toggle_group: empty_action!(),
+            ring_toggle_all_groups: empty_action!(),
             custom_commands: Vec::new(),
         };
 
@@ -734,6 +738,12 @@ impl Config {
             apply_action!(keybinds.resize_pane_up, resize_pane_up, source);
             apply_action!(keybinds.resize_pane_right, resize_pane_right, source);
             apply_action!(keybinds.toggle_sidebar, toggle_sidebar, source);
+            apply_action!(keybinds.ring_toggle_group, ring_toggle_group, source);
+            apply_action!(
+                keybinds.ring_toggle_all_groups,
+                ring_toggle_all_groups,
+                source
+            );
 
             if source == field_source!(indexed) {
                 append_legacy_indexed_bindings(

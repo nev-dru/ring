@@ -40,8 +40,9 @@ impl Default for UpdateConfig {
     fn default() -> Self {
         Self {
             channel: default_update_channel(),
-            version_check: true,
-            manifest_check: true,
+            // Ring is frozen: no background checks against upstream herdr.
+            version_check: false,
+            manifest_check: false,
         }
     }
 }
@@ -455,6 +456,10 @@ pub struct KeysConfig {
     pub resize_pane_right: BindingConfig,
     /// Toggle sidebar collapse. Default: "prefix+b"
     pub toggle_sidebar: BindingConfig,
+    /// Ring: collapse or expand the sidebar group holding the focused space and agent. Default: "prefix+m"
+    pub ring_toggle_group: BindingConfig,
+    /// Ring: expand every sidebar group, or collapse them all when none is collapsed. Default: "prefix+shift+m"
+    pub ring_toggle_all_groups: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
     pub indexed: IndexedKeysConfig,
     /// Prefix-mode custom command bindings.
@@ -592,6 +597,10 @@ pub(crate) struct KeysConfigOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     toggle_sidebar: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ring_toggle_group: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ring_toggle_all_groups: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     indexed: Option<IndexedKeysConfig>,
     #[serde(skip_serializing)]
     command: Option<Vec<CommandKeybindConfig>>,
@@ -703,6 +712,8 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(resize_pane_up);
         apply_field!(resize_pane_right);
         apply_field!(toggle_sidebar);
+        apply_field!(ring_toggle_group);
+        apply_field!(ring_toggle_all_groups);
         apply_field!(indexed);
         apply_field!(command);
 
@@ -808,6 +819,8 @@ impl KeysConfig {
         copy_effective_action_field!(resize_pane_up, keybinds.resize_pane_up);
         copy_effective_action_field!(resize_pane_right, keybinds.resize_pane_right);
         copy_effective_action_field!(toggle_sidebar, keybinds.toggle_sidebar);
+        copy_effective_action_field!(ring_toggle_group, keybinds.ring_toggle_group);
+        copy_effective_action_field!(ring_toggle_all_groups, keybinds.ring_toggle_all_groups);
         copy_user_field!(indexed);
 
         profile
@@ -942,6 +955,8 @@ pub struct UiConfig {
     pub sidebar_min_width: u16,
     /// Maximum sidebar width (columns) when expanded. Default: 36.
     pub sidebar_max_width: u16,
+    /// Ring: one line of key hints drawn dim at the bottom of the sidebar. Default: "" (off).
+    pub ring_hint: String,
     /// Start with the sidebar collapsed. Default: false.
     pub sidebar_start_collapsed: bool,
     /// Collapsed sidebar presentation. Default: compact.
@@ -1180,6 +1195,8 @@ impl Default for KeysConfig {
             resize_pane_up: BindingConfig::empty(),
             resize_pane_right: BindingConfig::empty(),
             toggle_sidebar: BindingConfig::one("prefix+b"),
+            ring_toggle_group: BindingConfig::one("prefix+m"),
+            ring_toggle_all_groups: BindingConfig::one("prefix+shift+m"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
             user_fields: BTreeSet::new(),
@@ -1201,6 +1218,7 @@ impl Default for UiConfig {
             sidebar_width: 26,
             sidebar_min_width: 18,
             sidebar_max_width: 36,
+            ring_hint: String::new(),
             sidebar_start_collapsed: false,
             sidebar_collapsed_mode: SidebarCollapsedModeConfig::Compact,
             mobile_width_threshold: DEFAULT_MOBILE_WIDTH_THRESHOLD,
@@ -1338,8 +1356,9 @@ mod tests {
     fn update_config_defaults_and_parses() {
         let default_config = Config::default();
         assert_eq!(default_config.update.channel, default_update_channel());
-        assert!(default_config.update.version_check);
-        assert!(default_config.update.manifest_check);
+        // Ring is frozen, so background update checks default off.
+        assert!(!default_config.update.version_check);
+        assert!(!default_config.update.manifest_check);
 
         let toml = r#"
 [update]

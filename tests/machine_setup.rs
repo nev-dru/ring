@@ -137,7 +137,7 @@ fn setup_options(
             .as_nanos()
     ));
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "ring-dev"
     } else {
         "herdr"
     };
@@ -311,7 +311,7 @@ fn machine_add_accepts_help_argument_order() {
     ));
     fs::create_dir(&root).unwrap();
     let app = if cfg!(debug_assertions) {
-        "herdr-dev"
+        "ring-dev"
     } else {
         "herdr"
     };

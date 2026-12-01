@@ -964,6 +964,31 @@ impl ClientShellState {
                     },
                 )
             }),
+            ClientRenameTarget::RingGroup {
+                panel,
+                members,
+                creating,
+            } => {
+                // An empty or reserved name changes nothing, like the other rename boxes.
+                if let Some((name, note)) = ring_groups::parse_group_editor_line(trimmed) {
+                    if creating {
+                        // A group made now starts open, even if one of this name was once
+                        // collapsed.
+                        let key =
+                            ring_groups::collapse_key(panel, &ring_groups::group_id(Some(&name)));
+                        if self.collapsed_groups.remove(&key) {
+                            self.persist_chrome_preferences(outcome);
+                        }
+                    }
+                    for member in &members {
+                        self.push_endpoint_method(
+                            ring_groups::group_request(member, Some(&name), note.as_deref()),
+                            outcome,
+                        );
+                    }
+                }
+                None
+            }
             ClientRenameTarget::NewTab {
                 workspace_id,
                 default_name,

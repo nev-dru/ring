@@ -2180,7 +2180,16 @@ fn preserve_preview_channel_for_install(
 }
 
 /// Manual self-update command (`herdr update`).
+/// Ring is a frozen private fork: it must never replace itself with an upstream herdr build.
+pub fn ring_update_refusal() -> &'static str {
+    "Ring is a frozen private build of herdr 0.9.5 and never updates itself."
+}
+
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+    if !ring_update_refusal().is_empty() {
+        let _ = options;
+        return Err(ring_update_refusal().into());
+    }
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2582,6 +2591,25 @@ fn platform_target() -> (&'static str, &'static str) {
 #[cfg(test)]
 mod channel_tests {
     use super::*;
+
+    #[test]
+    fn ring_refuses_self_update() {
+        assert_eq!(
+            ring_update_refusal(),
+            "Ring is a frozen private build of herdr 0.9.5 and never updates itself."
+        );
+        assert_eq!(
+            self_update(SelfUpdateOptions::default()).unwrap_err(),
+            ring_update_refusal()
+        );
+    }
+
+    #[test]
+    fn ring_update_checks_default_off() {
+        let config = crate::config::Config::default();
+        assert!(!config.update.version_check);
+        assert!(!config.update.manifest_check);
+    }
 
     fn manifests() -> (UpdateManifest, PreviewManifest) {
         let (os, arch) = platform_target();

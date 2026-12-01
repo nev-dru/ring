@@ -307,6 +307,8 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             x: 35,
             y: 8,
             highlighted: 0,
+            scroll: 0,
+            ring: None,
         }),
         ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay { highlighted: 0 }),
         ClientShellOverlay::Settings(ClientSettingsOverlay {

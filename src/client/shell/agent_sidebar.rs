@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::{
     buffer::Buffer,
@@ -15,6 +15,98 @@ pub(super) struct AgentRow {
     pub(super) status: crate::api::schema::AgentStatus,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
+    /// Ring's current / next / previous marker for this agent, if the brain set one.
+    pub(super) mark: Option<ring_groups::Mark>,
+}
+
+/// One drawn row of the agents panel when Ring groups are in play.
+pub(super) enum AgentPanelRow {
+    /// A group header; the index is into the layout's sections.
+    Header(usize),
+    /// A group's description line.
+    Note(usize),
+    Agent(AgentRow),
+}
+
+/// The agents of one machine bucketed into Ring groups, in the order the panel shows them.
+pub(super) fn ring_agent_layout<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    collapsed: &HashSet<String>,
+) -> (
+    ring_groups::Layout,
+    Vec<&'a crate::protocol::ClientShellAgent>,
+) {
+    let agents = ordered_agent_pane_ids(snapshot, sort)
+        .iter()
+        .filter_map(|pane_id| {
+            snapshot
+                .agents
+                .iter()
+                .find(|agent| &agent.pane_id == pane_id)
+        })
+        .collect::<Vec<_>>();
+    let members = agents
+        .iter()
+        .map(|agent| ring_groups::Member {
+            tokens: &agent.tokens,
+            status: agent.agent_status,
+            focused: agent.focused,
+            follows: None,
+        })
+        .collect::<Vec<_>>();
+    (
+        ring_groups::layout(ring_groups::Panel::Agents, &members, collapsed),
+        agents,
+    )
+}
+
+/// Every agent in display order, including ones a collapsed group hides. Next/previous-agent and
+/// focus-agent-N walk this, so they agree with what the panel shows.
+pub(super) fn ring_agent_order(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    collapsed: &HashSet<String>,
+) -> Vec<String> {
+    let (layout, agents) = ring_agent_layout(snapshot, sort, collapsed);
+    layout
+        .sections
+        .iter()
+        .flat_map(|section| section.members.iter())
+        .map(|member| agents[*member].pane_id.clone())
+        .collect()
+}
+
+/// The panel row at which `pane_id` is drawn. For an agent hidden in a collapsed group this is
+/// the group's header row: once focused, the agent appears right under it.
+pub(super) fn ring_agent_scroll_row(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+    collapsed: &HashSet<String>,
+    pane_id: &str,
+) -> Option<usize> {
+    let (layout, agents) = ring_agent_layout(snapshot, sort, collapsed);
+    let mut row = 0;
+    for section in &layout.sections {
+        let header_row = row;
+        if layout.show_headers {
+            row += 1 + usize::from(section.note.is_some());
+        }
+        for member in &section.visible {
+            if agents[*member].pane_id == pane_id {
+                return Some(row);
+            }
+            row += 1;
+        }
+        if section
+            .members
+            .iter()
+            .any(|member| agents[*member].pane_id == pane_id)
+        {
+            return Some(header_row);
+        }
+    }
+    None
 }
 
 pub(super) fn ordered_agent_pane_ids(
@@ -55,19 +147,46 @@ pub(super) fn render_agent_panel(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
+    collapsed: &HashSet<String>,
     hits: &mut ShellHitMap,
 ) {
+    let waiting = snapshot
+        .agents
+        .iter()
+        .filter(|agent| ring_groups::token(&agent.tokens, ring_groups::TOKEN_WAIT).is_some())
+        .count();
     if !render_agent_panel_header(
         buffer,
         area,
         snapshot.agent_view_label.as_deref(),
+        waiting,
         config,
         hits,
     ) {
         return;
     }
 
-    let rows = agent_rows(snapshot, config, None);
+    let (layout, agents) = ring_agent_layout(snapshot, config.agent_panel_sort, collapsed);
+    // The marker gutter appears for every row as soon as any agent carries a mark.
+    let gutter = agents
+        .iter()
+        .any(|agent| ring_groups::mark(&agent.tokens).is_some());
+    let mut rows = Vec::with_capacity(agents.len() + layout.sections.len() * 2);
+    for (index, section) in layout.sections.iter().enumerate() {
+        if layout.show_headers {
+            rows.push(AgentPanelRow::Header(index));
+            if section.note.is_some() {
+                rows.push(AgentPanelRow::Note(index));
+            }
+        }
+        rows.extend(
+            section
+                .visible
+                .iter()
+                .filter_map(|member| agent_row(snapshot, &agents[*member].pane_id, config, None))
+                .map(AgentPanelRow::Agent),
+        );
+    }
     render_agent_list(
         buffer,
         area,
@@ -79,11 +198,82 @@ pub(super) fn render_agent_panel(
         config,
         agent_scroll,
         hits,
-        |row| row.rows.len(),
-        |buffer, rect, row, hits| {
-            hits.agents.push((rect, row.pane_id.clone()));
-            render_agent_row(buffer, rect, row, config);
+        |row| match row {
+            AgentPanelRow::Header(_) | AgentPanelRow::Note(_) => 1,
+            AgentPanelRow::Agent(row) => row.rows.len(),
         },
+        |buffer, rect, row, hits| match row {
+            AgentPanelRow::Header(section) => {
+                let section = &layout.sections[*section];
+                super::render::sidebar::render_ring_group_header(buffer, rect, section, config);
+                hits.ring_headers.push(RingHeaderHit {
+                    panel: ring_groups::Panel::Agents,
+                    id: section.id.clone(),
+                    label: section.label.clone(),
+                    note: section.note.clone(),
+                    area: rect,
+                    collapsed: section.collapsed,
+                });
+            }
+            AgentPanelRow::Note(section) => super::render::sidebar::render_ring_group_note(
+                buffer,
+                rect,
+                &layout.sections[*section],
+                &config.palette,
+            ),
+            AgentPanelRow::Agent(row) => {
+                hits.agents.push((rect, row.pane_id.clone()));
+                let content =
+                    super::render::sidebar::ring_grouped_content(rect, layout.show_headers);
+                if row.focused {
+                    buffer.set_style(rect, Style::default().bg(config.palette.active_row_bg));
+                }
+                super::render::sidebar::render_ring_guide(buffer, rect, content, &config.palette);
+                render_ring_agent_row(buffer, content, row, gutter, config);
+            }
+        },
+    );
+}
+
+/// An agent row with Ring's two-cell marker gutter in front when `gutter` is on.
+fn render_ring_agent_row(
+    buffer: &mut Buffer,
+    rect: Rect,
+    row: &AgentRow,
+    gutter: bool,
+    config: &ClientShellConfig,
+) {
+    const GUTTER: u16 = 2;
+    if !gutter || rect.width <= GUTTER {
+        render_agent_row(buffer, rect, row, config);
+        return;
+    }
+    let palette = &config.palette;
+    if row.focused {
+        buffer.set_style(
+            Rect::new(rect.x, rect.y, GUTTER, rect.height),
+            Style::default().bg(palette.active_row_bg),
+        );
+    }
+    let marker = match row.mark {
+        Some(ring_groups::Mark::Current) => Some(("▶", Style::default().fg(palette.accent))),
+        Some(ring_groups::Mark::Next) => Some(("›", Style::default().fg(palette.yellow))),
+        Some(ring_groups::Mark::Previous) => Some((
+            "↩",
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM),
+        )),
+        None => None,
+    };
+    if let Some((symbol, style)) = marker {
+        put_text(buffer, rect.x, rect.y, 1, symbol, style);
+    }
+    render_agent_row(
+        buffer,
+        Rect::new(rect.x + GUTTER, rect.y, rect.width - GUTTER, rect.height),
+        row,
+        config,
     );
 }
 
@@ -91,6 +281,7 @@ pub(super) fn render_agent_panel_header(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
+    ring_waiting: usize,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> bool {
@@ -134,6 +325,29 @@ pub(super) fn render_agent_panel_header(
     } else {
         Rect::default()
     };
+    if ring_waiting > 0 {
+        // Ring's waiting count sits to the left of the sort label and is not part of its click
+        // area, so the label still says how the list is sorted or filtered. A narrow sidebar
+        // gets the bare number.
+        let title_end = area.x + display_width(" agents") as u16 + 1;
+        for text in [format!("{ring_waiting} waiting"), ring_waiting.to_string()] {
+            let width = display_width(&text) as u16;
+            let x = sort_rect.x.saturating_sub(width + 1);
+            if x >= title_end {
+                put_text(
+                    buffer,
+                    x,
+                    sort_rect.y,
+                    width,
+                    &text,
+                    Style::default()
+                        .fg(config.palette.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+                break;
+            }
+        }
+    }
     put_text(
         buffer,
         sort_rect.x,
@@ -234,17 +448,6 @@ pub(super) fn render_agent_list<T>(
     }
 }
 
-pub(super) fn agent_rows(
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    machine: Option<&str>,
-) -> Vec<AgentRow> {
-    ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
-        .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
-        .collect()
-}
-
 pub(super) fn agent_row(
     snapshot: &ClientShellSnapshot,
     pane_id: &str,
@@ -315,6 +518,7 @@ pub(super) fn agent_row(
         status: agent.agent_status,
         focused: agent.focused,
         rows,
+        mark: ring_groups::mark(&agent.tokens),
     })
 }
 

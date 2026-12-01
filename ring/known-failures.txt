@@ -1,0 +1,2 @@
+# Tests that fail on the untouched base commit. `make test` skips them.
+# One full test name per line. Empty: the base commit passed everything on 2026-11-27.

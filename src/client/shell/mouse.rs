@@ -584,6 +584,183 @@ impl ClientShellState {
             .map(|(_, target)| target)
     }
 
+    /// The collapse key of the Ring group header under `point`, on a single machine.
+    fn ring_header_key_at(&self, point: (u16, u16)) -> Option<String> {
+        if !self.ring_active() {
+            return None;
+        }
+        self.hits
+            .ring_headers
+            .iter()
+            .find(|hit| super::contains(hit.area, point))
+            .map(|hit| ring_groups::collapse_key(hit.panel, &hit.id))
+    }
+
+    /// The request that moves `target` into the group whose header sits at or above `row`, and
+    /// that header's row. `None` when the row already belongs to that group.
+    fn ring_regroup(
+        &self,
+        panel: ring_groups::Panel,
+        target: ring_groups::Target,
+        tokens: &[(String, String)],
+        row: u16,
+    ) -> Option<(u16, crate::api::schema::Method)> {
+        if !self.ring_active() {
+            return None;
+        }
+        let header = ring_groups::header_at_or_above(&self.hits.ring_headers, panel, row)?;
+        let current = ring_groups::group_id(ring_groups::token(tokens, ring_groups::TOKEN_GROUP));
+        if current == header.id || self.ring_row_ends_group(panel, &current, row) {
+            return None;
+        }
+        let group = (header.id != ring_groups::GroupId::Ungrouped).then_some(header.label.as_str());
+        Some((
+            header.area.y,
+            ring_groups::group_request(&target, group, header.note.as_deref()),
+        ))
+    }
+
+    /// Whether `row` is the header row sitting directly under the last row of group `id`. A drop
+    /// there means "the end of my own group", not "join the group below".
+    fn ring_row_ends_group(
+        &self,
+        panel: ring_groups::Panel,
+        id: &ring_groups::GroupId,
+        row: u16,
+    ) -> bool {
+        let headers = &self.hits.ring_headers;
+        headers
+            .iter()
+            .any(|hit| hit.panel == panel && hit.area.y == row)
+            && row
+                .checked_sub(1)
+                .and_then(|above| ring_groups::header_at_or_above(headers, panel, above))
+                .is_some_and(|above| &above.id == id)
+    }
+
+    /// The reorder for a space dropped on the header row just under its own group: move it
+    /// behind the group's last member.
+    fn ring_space_end_of_group_move(
+        &self,
+        workspace_id: &str,
+        row: u16,
+    ) -> Option<crate::api::schema::Method> {
+        if !self.ring_active() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_deref()?;
+        let group = |workspace: &ClientShellWorkspace| {
+            ring_groups::group_id(ring_groups::token(
+                &workspace.tokens,
+                ring_groups::TOKEN_GROUP,
+            ))
+        };
+        let source = snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id)?;
+        let current = group(source);
+        if !self.ring_row_ends_group(ring_groups::Panel::Spaces, &current, row) {
+            return None;
+        }
+        // Order is herdr's own list of root spaces; linked worktree children follow parents.
+        let roots = snapshot
+            .workspaces
+            .iter()
+            .filter(|workspace| {
+                workspace.workspace_id != workspace_id
+                    && !workspace
+                        .worktree
+                        .as_ref()
+                        .is_some_and(|worktree| worktree.is_linked_worktree)
+            })
+            .collect::<Vec<_>>();
+        let last = roots
+            .iter()
+            .rposition(|workspace| group(workspace) == current)?;
+        let before = roots
+            .get(last + 1)
+            .map(|workspace| workspace.workspace_id.as_str());
+        self.workspace_move_method(workspace_id, before)
+    }
+
+    fn ring_space_regroup(
+        &self,
+        workspace_id: &str,
+        row: u16,
+    ) -> Option<(u16, crate::api::schema::Method)> {
+        let workspace = self
+            .snapshot
+            .as_deref()?
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id)?;
+        self.ring_regroup(
+            ring_groups::Panel::Spaces,
+            ring_groups::Target::Workspace(workspace_id.to_string()),
+            &workspace.tokens,
+            row,
+        )
+    }
+
+    /// Where a dragged space would land, and which group header to light. Over another group
+    /// the drop changes the group and not the order, so that group's header lights up and no
+    /// insert line is drawn.
+    fn ring_workspace_drop_target(
+        &mut self,
+        source_workspace_id: &str,
+        point: (u16, u16),
+    ) -> Option<(Option<String>, u16)> {
+        let target = self.workspace_drop_target_at(point)?;
+        self.ring_drop_header = self
+            .ring_space_regroup(source_workspace_id, point.1)
+            .map(|(header_row, _)| header_row);
+        Some(target)
+    }
+
+    /// What releasing a pressed agent row does: on the same agent it focuses it, under another
+    /// group's header it moves the agent there, anywhere else nothing.
+    fn ring_agent_release_method(
+        &self,
+        pane_id: &str,
+        point: (u16, u16),
+    ) -> Option<crate::api::schema::Method> {
+        let released_on = self
+            .hits
+            .agents
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+            .map(|(_, pane_id)| pane_id.as_str());
+        if released_on == Some(pane_id) {
+            return Some(crate::api::schema::Method::PaneFocus(
+                crate::api::schema::PaneTarget {
+                    pane_id: pane_id.to_string(),
+                },
+            ));
+        }
+        // Only an agent row or a group header is a drop target; blank space is not.
+        let on_header =
+            self.hits.ring_headers.iter().any(|hit| {
+                hit.panel == ring_groups::Panel::Agents && super::contains(hit.area, point)
+            });
+        if released_on.is_none() && !on_header {
+            return None;
+        }
+        let agent = self
+            .snapshot
+            .as_deref()?
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)?;
+        self.ring_regroup(
+            ring_groups::Panel::Agents,
+            ring_groups::Target::Pane(pane_id.to_string()),
+            &agent.tokens,
+            point.1,
+        )
+        .map(|(_, method)| method)
+    }
+
     fn workspace_move_method(
         &self,
         source_workspace_id: &str,
@@ -683,6 +860,12 @@ impl ClientShellState {
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            // Ring: any new press ends a pending agent-row press whose release never arrived,
+            // whatever overlay or control handles this one.
+            self.ring_agent_press = None;
+            self.ring_drop_header = None;
+        }
         if self.mode == ClientShellMode::Navigate
             && self.workspace_preview_action_blocked()
             && self.overlay.is_none()
@@ -1204,8 +1387,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
-                Some(ClientChromeDrag::Workspace { .. }) => {
-                    let target = self.workspace_drop_target_at(point);
+                Some(ClientChromeDrag::Workspace {
+                    source_workspace_id,
+                    ..
+                }) => {
+                    let source_workspace_id = source_workspace_id.clone();
+                    let target = self.ring_workspace_drop_target(&source_workspace_id, point);
                     if let Some(ClientChromeDrag::Workspace {
                         target: current, ..
                     }) = self.chrome_drag.as_mut()
@@ -1226,7 +1413,9 @@ impl ClientShellState {
                     let source_workspace_id = press.workspace_id.clone();
                     let draggable = self.endpoint_workspace_is_draggable(press);
                     if draggable {
-                        if let Some(target) = self.workspace_drop_target_at(point) {
+                        if let Some(target) =
+                            self.ring_workspace_drop_target(&source_workspace_id, point)
+                        {
                             self.chrome_drag = Some(ClientChromeDrag::Workspace {
                                 source_workspace_id,
                                 target: Some(target),
@@ -1297,7 +1486,17 @@ impl ClientShellState {
                         source_workspace_id,
                         target,
                     } => {
-                        if let Some((before_workspace_id, _)) = target {
+                        self.ring_drop_header = None;
+                        if let Some((_, method)) =
+                            self.ring_space_regroup(&source_workspace_id, point.1)
+                        {
+                            // Dropped under another group's header: change group, keep order.
+                            self.push_endpoint_method(method, outcome);
+                        } else if let Some(method) =
+                            self.ring_space_end_of_group_move(&source_workspace_id, point.1)
+                        {
+                            self.push_endpoint_method(method, outcome);
+                        } else if let Some((before_workspace_id, _)) = target {
                             if let Some(method) = self.workspace_move_method(
                                 &source_workspace_id,
                                 before_workspace_id.as_deref(),
@@ -1382,6 +1581,12 @@ impl ClientShellState {
                 );
                 return;
             }
+            if let Some(pane_id) = self.ring_agent_press.take() {
+                if let Some(method) = self.ring_agent_release_method(&pane_id, point) {
+                    self.push_endpoint_method(method, outcome);
+                }
+                return;
+            }
         }
         if matches!(self.overlay, Some(ClientShellOverlay::GlobalMenu(_))) {
             let row_hit = self
@@ -1429,6 +1634,14 @@ impl ClientShellState {
                         menu.highlighted = index;
                         outcome.repaint = true;
                     }
+                }
+                MouseEventKind::ScrollUp => {
+                    self.move_context_menu_selection(-1);
+                    outcome.repaint = true;
+                }
+                MouseEventKind::ScrollDown => {
+                    self.move_context_menu_selection(1);
+                    outcome.repaint = true;
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some((_, index)) = row_hit {
@@ -1835,11 +2048,33 @@ impl ClientShellState {
                 if !self.config.mouse_capture {
                     return;
                 }
+                let ring_header = self
+                    .hits
+                    .ring_headers
+                    .iter()
+                    .find(|hit| super::contains(hit.area, point))
+                    .map(|hit| (hit.panel, hit.id.clone()));
+                if let Some((panel, id)) = ring_header {
+                    self.open_ring_header_menu(panel, id, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
                 let workspace_id = (!self.sidebar_collapsed)
                     .then(|| self.active_endpoint_workspace_at(point))
                     .flatten();
                 if let Some(workspace_id) = workspace_id {
                     self.open_workspace_context_menu(workspace_id, mouse.column, mouse.row);
+                    outcome.repaint = true;
+                    return;
+                }
+                let agent_pane_id = self
+                    .hits
+                    .agents
+                    .iter()
+                    .find(|(rect, _)| super::contains(*rect, point))
+                    .map(|(_, pane_id)| pane_id.clone());
+                if let Some(pane_id) = agent_pane_id.filter(|_| self.ring_active()) {
+                    self.open_agent_context_menu(pane_id, mouse.column, mouse.row);
                     outcome.repaint = true;
                     return;
                 }
@@ -2098,6 +2333,14 @@ impl ClientShellState {
                     self.persist_chrome_preferences(outcome);
                     return;
                 }
+                if let Some(key) = self.ring_header_key_at(point) {
+                    if !self.collapsed_groups.remove(&key) {
+                        self.collapsed_groups.insert(key);
+                    }
+                    outcome.repaint = true;
+                    self.persist_chrome_preferences(outcome);
+                    return;
+                }
                 let workspace_press = self
                     .hits
                     .workspaces
@@ -2151,12 +2394,9 @@ impl ClientShellState {
                     .find(|(rect, _)| super::contains(*rect, point))
                     .map(|(_, pane_id)| pane_id.clone());
                 if let Some(pane_id) = agent_pane_id {
-                    self.push_endpoint_method(
-                        crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
-                            pane_id,
-                        }),
-                        outcome,
-                    );
+                    // Ring: focus on release, so dragging a row to another group does not also
+                    // jump to it.
+                    self.ring_agent_press = Some(pane_id);
                     return;
                 }
                 let scrollbar_hit = self

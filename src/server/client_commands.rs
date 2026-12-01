@@ -255,10 +255,27 @@ mod tests {
             Some("f5e4a3e01453ae7b188f127ce951c12c20e0bebcc17cc364eeb6d1a01fd5bf81")
         );
 
+        // Ring admits the two metadata reports so its sidebar can move rows between groups.
+        assert_eq!(
+            actual.remove("workspace.report_metadata").as_deref(),
+            Some("9c55cc75a899dbd2958cada13b955483aa1dd062e1b9a5c6c7ef319a6b3ba707")
+        );
+        assert_eq!(
+            actual.remove("pane.report_metadata").as_deref(),
+            Some("c288588cf8ee53e966fa3f060d3b03b7be2654852060d574107e93702e4ba7e7")
+        );
+
         assert_eq!(
             actual, expected,
             "an existing endpoint method changed shape; add load-bearing behavior as a new advertised method or explicitly gate new fields"
         );
+    }
+
+    #[test]
+    fn ring_admits_metadata_reports_from_the_sidebar() {
+        let shapes = endpoint_method_shape_digests();
+        assert!(shapes.contains_key("workspace.report_metadata"));
+        assert!(shapes.contains_key("pane.report_metadata"));
     }
 
     #[test]

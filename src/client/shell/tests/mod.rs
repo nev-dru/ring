@@ -261,4 +261,6 @@ mod link_hover;
 mod mobile;
 mod mouse_selection;
 mod popup_focus_projection;
+mod ring_groups;
+mod ring_sidebar;
 mod startup_overlays;

@@ -593,6 +593,10 @@ fn main() -> io::Result<()> {
         match update::self_update(options) {
             Ok(_) => return Ok(()),
             Err(e) => {
+                if e == update::ring_update_refusal() {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
                 if e.starts_with("self-update is disabled") {
                     eprintln!("{e}");
                 } else {

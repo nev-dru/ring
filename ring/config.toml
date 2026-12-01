@@ -1,0 +1,109 @@
+# Ring configuration. Installed to ~/.config/ring/config.toml the first time `make install` runs;
+# after that this file is only a template and your own copy is never overwritten.
+#
+# Started from the owner's herdr config (theme, alt-key navigation), then changed for Ring.
+
+onboarding = false
+
+[theme]
+name = "catppuccin"
+auto_switch = false
+
+[update]
+# Ring is a frozen fork: never check upstream herdr for updates.
+version_check = false
+manifest_check = false
+
+[keys]
+# Prefix-less vim-style navigation (carried over from herdr).
+next_workspace = "alt+j"
+previous_workspace = "alt+k"
+focus_pane_left = "alt+h"
+focus_pane_right = ["prefix+right", "alt+l"]
+previous_tab = ["prefix+[", "alt+m"]
+next_tab = ["prefix+]", "alt+,"]
+# Moved off the letters Ring uses after ctrl+b (n next, l last, s search, f find, c card).
+new_tab = "prefix+t"
+settings = "prefix+comma"
+# Ring: collapse or expand the group you are in, or every group.
+ring_toggle_group = "prefix+m"
+ring_toggle_all_groups = "prefix+shift+m"
+
+# Ring's keys run the `ring` command. Search and Find need fzf and ripgrep.
+[[keys.command]]
+key = "prefix+n"
+type = "shell"
+description = "ring: next session that needs you"
+command = "$HOME/.local/bin/ring next"
+[[keys.command]]
+key = "f8"
+type = "shell"
+description = "ring: next session that needs you"
+command = "$HOME/.local/bin/ring next"
+[[keys.command]]
+key = "prefix+l"
+type = "shell"
+description = "ring: last session you were in"
+command = "$HOME/.local/bin/ring last"
+[[keys.command]]
+key = "f7"
+type = "shell"
+description = "ring: last session you were in"
+command = "$HOME/.local/bin/ring last"
+[[keys.command]]
+key = "prefix+a"
+type = "shell"
+description = "ring: skip the next session until it changes, or until tomorrow"
+command = "$HOME/.local/bin/ring skip"
+[[keys.command]]
+key = "prefix+c"
+type = "popup"
+description = "ring: the card for this session"
+command = "$HOME/.local/bin/ring card"
+width = 64
+height = 20
+[[keys.command]]
+key = "prefix+s"
+type = "popup"
+description = "ring: search every Claude conversation"
+command = "$HOME/.local/bin/ring search"
+width = "90%"
+height = "85%"
+[[keys.command]]
+key = "f9"
+type = "popup"
+description = "ring: search every Claude conversation"
+command = "$HOME/.local/bin/ring search"
+width = "90%"
+height = "85%"
+[[keys.command]]
+key = "prefix+f"
+type = "popup"
+description = "ring: find among what is open"
+command = "$HOME/.local/bin/ring find"
+width = "90%"
+height = "85%"
+[[keys.command]]
+key = "prefix+d"
+type = "popup"
+description = "ring: the daily sweep"
+command = "$HOME/.local/bin/ring sweep"
+width = 64
+height = 24
+
+[ui]
+show_agent_labels_on_pane_borders = true
+agent_panel_sort = "priority"
+sidebar_width = 34
+sidebar_max_width = 60
+# One dim line of key hints at the bottom of the sidebar. Empty string turns it off.
+ring_hint = "^b n next · c card · s search"
+
+[ui.sidebar.agents]
+# Each inner list is one line of an agent's row. The last line shows the agent's folder with a
+# Claude icon ($ring_dir). Delete that last list to hide it; put ["agent"] there to show the
+# agent program's name instead.
+rows = [["state_icon", "workspace", "tab", { token = "$ring_tags", dim = true }], [{ token = "$ring_step", fg = "#f9e2af" }], [{ token = "$ring_dir", dim = true }]]
+
+[experimental]
+pane_history = true

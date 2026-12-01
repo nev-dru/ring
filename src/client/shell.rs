@@ -29,6 +29,7 @@ mod notifications;
 mod overlay_input;
 mod preferences;
 mod render;
+mod ring_groups;
 mod scroll;
 mod settings;
 mod state;

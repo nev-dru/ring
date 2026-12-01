@@ -20,10 +20,11 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
 ];
 
 pub fn app_dir_name() -> &'static str {
+    // Ring keeps its own folders so it can run beside the stock herdr.
     if cfg!(debug_assertions) {
-        "herdr-dev"
+        "ring-dev"
     } else {
-        "herdr"
+        "ring"
     }
 }
 
@@ -750,6 +751,13 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_uses_its_own_app_dir() {
+        let name = app_dir_name();
+        assert!(name == "ring" || name == "ring-dev");
+        assert!(!name.contains("herdr"));
+    }
 
     #[test]
     fn upsert_top_level_bool_replaces_existing_value() {

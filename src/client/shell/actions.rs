@@ -19,6 +19,14 @@ impl ClientShellState {
                 outcome.resize = true;
                 self.persist_chrome_preferences(outcome);
             }
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::RingToggleGroup) => {
+                self.ring_toggle_groups(false, outcome);
+            }
+            crate::input::KeybindMatch::Action(
+                crate::input::KeybindAction::RingToggleAllGroups,
+            ) => {
+                self.ring_toggle_groups(true, outcome);
+            }
             crate::input::KeybindMatch::Action(action) => {
                 if self.workspace_preview_action_blocked()
                     && matches!(
@@ -857,6 +865,20 @@ impl ClientShellState {
         (repaint, Vec::new())
     }
 
+    /// Agents in the order keys should walk them: Ring's display order while the grouped
+    /// sidebar is on screen, stock order otherwise.
+    fn navigation_agent_ids(&self, snapshot: &ClientShellSnapshot) -> Vec<String> {
+        if self.ring_active() {
+            super::agent_sidebar::ring_agent_order(
+                snapshot,
+                self.config.agent_panel_sort,
+                &self.collapsed_groups,
+            )
+        } else {
+            super::agent_sidebar::ordered_agent_pane_ids(snapshot, self.config.agent_panel_sort)
+        }
+    }
+
     pub(super) fn endpoint_method_for_action(
         &mut self,
         action: crate::input::KeybindAction,
@@ -890,19 +912,13 @@ impl ClientShellState {
 
         match action {
             KeybindAction::FocusAgent(index) => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.navigation_agent_ids(snapshot);
                 Some(Method::PaneFocus(PaneTarget {
                     pane_id: agents.get(index)?.clone(),
                 }))
             }
             KeybindAction::PreviousAgent | KeybindAction::NextAgent => {
-                let agents = super::agent_sidebar::ordered_agent_pane_ids(
-                    snapshot,
-                    self.config.agent_panel_sort,
-                );
+                let agents = self.navigation_agent_ids(snapshot);
                 if agents.is_empty() {
                     return None;
                 }
@@ -925,7 +941,20 @@ impl ClientShellState {
                     .iter()
                     .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
                 {
-                    self.agent_scroll = next.min(self.hits.agent_max_scroll);
+                    // Scroll positions count drawn rows, which include Ring group headers.
+                    let row = self
+                        .ring_active()
+                        .then(|| {
+                            super::agent_sidebar::ring_agent_scroll_row(
+                                snapshot,
+                                self.config.agent_panel_sort,
+                                &self.collapsed_groups,
+                                &pane_id,
+                            )
+                        })
+                        .flatten()
+                        .unwrap_or(next);
+                    self.agent_scroll = row.min(self.hits.agent_max_scroll);
                 }
                 Some(Method::PaneFocus(PaneTarget { pane_id }))
             }
