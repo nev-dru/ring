@@ -1,3 +1,4 @@
+// Modified for Ring (https://github.com/nev-dru/ring), 2026. See the README for what changed.
 //! Integration tests for auto-detect launch behavior.
 
 #![cfg(all(unix, not(target_os = "macos")))]

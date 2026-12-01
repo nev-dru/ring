@@ -1,3 +1,4 @@
+// Modified for Ring (https://github.com/nev-dru/ring), 2026. See the README for what changed.
 use super::*;
 
 /// A client-only preview. Snapshot identity prevents Enter from using a reused workspace ID.

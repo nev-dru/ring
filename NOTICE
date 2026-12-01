@@ -1,0 +1,12 @@
+Ring
+An unofficial fork of herdr (https://github.com/ogulcancelik/herdr), version 0.9.5.
+
+herdr is licensed under the Apache License, Version 2.0, and its copyright
+belongs to the herdr authors. See LICENSE.
+
+Ring's changes, 2026:
+- crates/ring-brain, Makefile and ring/ are new.
+- The herdr files that Ring modified each carry a "Modified for Ring" line at
+  the top. README.md lists what changed.
+
+Ring is not affiliated with or endorsed by the herdr project.

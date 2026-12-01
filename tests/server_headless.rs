@@ -1,3 +1,4 @@
+// Modified for Ring (https://github.com/nev-dru/ring), 2026. See the README for what changed.
 //! Integration tests for headless server mode.
 
 #![cfg(unix)]

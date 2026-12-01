@@ -1,3 +1,4 @@
+// Modified for Ring (https://github.com/nev-dru/ring), 2026. See the README for what changed.
 use super::*;
 
 pub(super) fn merged_config_diagnostic(

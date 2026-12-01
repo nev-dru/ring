@@ -1,3 +1,4 @@
+// Modified for Ring (https://github.com/nev-dru/ring), 2026. See the README for what changed.
 use serde::{Deserialize, Serialize};
 
 pub mod agents;
