@@ -270,8 +270,12 @@ fn find_display(parts: &[(find::Part, String)], term: &str) -> String {
 /// and a blank line after it.
 fn chat_preview(env: &Env, id: &str, folder: &str, term: &str) -> String {
     let folder = one_line(&short_folder(&env.home, folder));
-    let mut text = format!("{DIM}{folder}{RESET}\n\n");
+    let mut text = format!("{DIM}chat in {folder}{RESET}\n");
     for line in search::preview(&search_env(env), id, term).lines() {
+        if let Some(heading) = line.strip_prefix("# ") {
+            text.push_str(&format!("{YELLOW}{}{RESET}\n\n", one_line(heading)));
+            continue;
+        }
         let said = [("you   ", GREEN), ("claude", CYAN), ("tool  ", DIM)]
             .iter()
             .find_map(|(who, colour)| Some((who, colour, line.strip_prefix(who)?)));
@@ -286,6 +290,53 @@ fn chat_preview(env: &Env, id: &str, folder: &str, term: &str) -> String {
     text
 }
 
+/// Screen text for the preview: its lines and its colours, and nothing else that a terminal
+/// would act on. Colour codes (`ESC [ … m`) stay; every other escape sequence and control
+/// character goes, whole. The colours are switched off at the end.
+fn colours_only(screen: &str) -> String {
+    let mut text = String::new();
+    let mut chars = screen.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                Some('[') => {
+                    let mut code = String::from("\u{1b}[");
+                    let last = chars.by_ref().find(|c| {
+                        code.push(*c);
+                        ('\u{40}'..='\u{7e}').contains(c)
+                    });
+                    let plain = code.chars().skip(1).all(|c| c.is_ascii_graphic());
+                    if last == Some('m') && plain {
+                        text.push_str(&code);
+                    }
+                }
+                // A title or link: up to the bell or the string end.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // A character-set choice takes one more character.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' => text.push('\n'),
+            '\t' => text.push(' '),
+            c if c.is_control() => {}
+            c => text.push(c),
+        }
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(RESET);
+    text
+}
+
 /// `ring preview <kind> <id> <folder> <term…>`: the preview pane for one row. Always 0, and
 /// silent for anything it does not know: it runs inside the picker.
 pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
@@ -295,15 +346,15 @@ pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
     let term = args.get(4..).unwrap_or_default().join(" ");
     let text = match kind.as_str() {
         "chat" => chat_preview(env, id, args.get(3).map_or("", String::as_str), &term),
-        // Screen text keeps its lines but nothing else that a terminal would act on.
-        "tab" => herdr(env)
-            .screen(id, PREVIEW_LINES)
-            .unwrap_or_default()
-            .lines()
-            .flat_map(|line| line.chars().chain(['\n']))
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| *c == '\n' || !c.is_control())
-            .collect(),
+        "tab" => {
+            let screen = herdr(env)
+                .screen_in_colour(id, PREVIEW_LINES)
+                .unwrap_or_default();
+            format!(
+                "{YELLOW}the screen of this tab now{RESET}\n\n{}",
+                colours_only(&screen)
+            )
+        }
         _ => String::new(),
     };
     let _ = out.write_all(text.as_bytes());
@@ -753,15 +804,26 @@ mod tests {
         // The folder first, then each message with a blank line after it; who is in colour
         // and the term is marked.
         assert_eq!(code, 0);
-        assert_eq!(plain(&out), "/x\n\nyou     use the ledger table\n\n");
+        assert_eq!(
+            plain(&out),
+            "chat in /x\n1 message with \"ledger\", newest first\n\nyou     use the ledger table\n\n"
+        );
+        assert!(out.contains(&format!("{YELLOW}1 message with")), "{out:?}");
         assert!(out.contains(&format!("{GREEN}you   {RESET}")), "{out:?}");
         assert!(out.contains(&format!("{HIT}ledger{RESET}")), "{out:?}");
         let (code, out, _) = ring(&env, &["preview", "tab", "w2:p1", "/x", ""], "");
         assert_eq!(code, 0);
         assert!(out.contains("error: missing token"), "{out}");
+        assert!(
+            plain(&out).starts_with("the screen of this tab now\n\n"),
+            "{out}"
+        );
+        let asked = &fake.requests_for("pane.read")[0]["params"];
+        assert_eq!(asked["lines"], json!(PREVIEW_LINES));
+        // In colour: herdr is asked for the screen with its colour codes.
         assert_eq!(
-            fake.requests_for("pane.read")[0]["params"]["lines"],
-            json!(PREVIEW_LINES)
+            (&asked["format"], &asked["strip_ansi"]),
+            (&json!("ansi"), &json!(false))
         );
         assert_eq!(ring(&env, &["preview", "note", "-", "-"], "").0, 0);
     }
@@ -795,11 +857,18 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_preview_carries_no_control_codes() {
+    fn the_screen_preview_keeps_colours_and_no_other_control_codes() {
         let (env, fake) = setup("prev-safe");
-        fake.screen("w2:p1", "line one\n\u{1b}[2Jline\ttwo\u{7}\n");
+        fake.screen(
+            "w2:p1",
+            "a \u{1b}[1;31mred\u{1b}[0m one\n\u{1b}[2Jline\ttwo\u{7}\u{1b}]0;title\u{7} end\u{1b}(B\n\u{1b}[",
+        );
         let (_, out, _) = ring(&env, &["preview", "tab", "w2:p1", "/x", ""], "");
-        assert_eq!(out, "line one\n[2Jline two\n");
+        let screen = out.split_once("\n\n").unwrap().1;
+        assert_eq!(
+            screen,
+            "a \u{1b}[1;31mred\u{1b}[0m one\nline two end\n\u{1b}[0m"
+        );
     }
 
     #[test]

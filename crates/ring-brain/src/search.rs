@@ -432,8 +432,21 @@ pub fn age(now: u64, then: u64) -> String {
 /// How many matching messages the preview shows.
 const PREVIEW_MATCHES: usize = 8;
 
-/// The preview of a conversation. For a term: the messages that hold it, the newest first,
-/// each cut around the term. With no term: the end of the conversation, without tool output.
+/// Whether a message is a tool call and nothing else: `[Name] {…}`, as `transcript` writes one.
+fn bare_tool_call(text: &str) -> bool {
+    let name = text
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] {"))
+        .map_or("", |(name, _)| name);
+    name.chars().any(char::is_alphabetic)
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The preview of a conversation: a heading line, then the messages. For a term: the messages
+/// that hold it, the newest first, each cut around the term. With no term, or when no message
+/// holds it: the end of the conversation, without tool output.
 pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
     let path = valid_id(id)
         .then(|| entries(&env.projects_dir).map(|project| project.join(format!("{id}.jsonl"))))
@@ -456,17 +469,30 @@ pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
         let line = format!("{who:<6}  {}", snippet(&message.text, term, PREVIEW_WIDTH));
         if needle.as_ref().is_some_and(|n| n.is_in(&message.text)) {
             matching.push(line);
-        } else if message.role != Role::Tool {
+        } else if message.role != Role::Tool && !bare_tool_call(&message.text) {
             said.push(line);
         }
         true
     });
-    let shown: Vec<String> = if matching.is_empty() {
-        said.split_off(said.len().saturating_sub(6))
+    let count = |n: usize| format!("{n} message{}", if n == 1 { "" } else { "s" });
+    let (heading, shown): (String, Vec<String>) = if matching.is_empty() {
+        let shown = said.split_off(said.len().saturating_sub(6));
+        let end = format!("last {}, newest at the bottom", count(shown.len()));
+        match needle {
+            Some(_) => (format!("No message with \"{term}\". The {end}"), shown),
+            None => (format!("The {end}"), shown),
+        }
     } else {
-        matching.into_iter().rev().take(PREVIEW_MATCHES).collect()
+        let all = matching.len();
+        let shown: Vec<String> = matching.into_iter().rev().take(PREVIEW_MATCHES).collect();
+        let of = match shown.len() == all {
+            true => count(all),
+            false => format!("{} of {}", shown.len(), count(all)),
+        };
+        (format!("{of} with \"{term}\", newest first"), shown)
     };
-    let mut text = shown.join("\n");
+    // The first line says what the rest is. It starts with "# " so the popup can colour it.
+    let mut text = format!("# {heading}\n{}", shown.join("\n"));
     text.push('\n');
     text
 }
@@ -921,6 +947,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_end_of_a_conversation_leaves_out_bare_tool_calls() {
+        let dir = projects(
+            "prev-calls",
+            &[(
+                "/r/a",
+                "c1",
+                100,
+                &[
+                    (Role::Typed, "go"),
+                    (Role::Claude, "[Bash] {\"command\":\"ls\"}"),
+                    (Role::Claude, "[1] is the first item"),
+                    (Role::Claude, "done now"),
+                ],
+            )],
+        );
+        assert_eq!(
+            preview(&env(&dir), "c1", ""),
+            "# The last 3 messages, newest at the bottom\nyou     go\nclaude  [1] is the first item\nclaude  done now\n"
+        );
+        // A search still finds what a tool was called with.
+        assert!(preview(&env(&dir), "c1", "ls").contains("[Bash]"));
+    }
+
+    #[test]
     fn preview_shows_the_messages_that_match() {
         let dir = projects(
             "preview",
@@ -941,10 +991,18 @@ pub(crate) mod tests {
         // With a term: the messages that hold it, the newest first, and nothing else.
         assert_eq!(
             preview(&env(&dir), "c1", "LEDGER"),
-            "tool    the ledger again\nyou     use the ledger\n"
+            "# 2 messages with \"LEDGER\", newest first\ntool    the ledger again\nyou     use the ledger\n"
         );
+        // A term no message holds: said so, then the end of the conversation.
+        assert!(preview(&env(&dir), "c1", "zebra").starts_with(
+            "# No message with \"zebra\". The last 4 messages, newest at the bottom\n"
+        ),);
         // No term: the end of the conversation, without tool output.
         let end = preview(&env(&dir), "c1", "");
+        assert!(
+            end.starts_with("# The last 4 messages, newest at the bottom\n"),
+            "{end}"
+        );
         assert!(
             end.contains("claude  the one before") && !end.contains("noise"),
             "{end}"

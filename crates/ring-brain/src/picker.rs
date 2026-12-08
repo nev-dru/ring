@@ -18,10 +18,9 @@ pub enum PickError {
     FzfFailed(String),
 }
 
-/// The line under the Search box: what the icons mean, then the keys.
-pub(crate) const SEARCH_HEADER: &str =
-    "● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
-pub(crate) const FIND_HEADER: &str = "Enter: jump   Esc: close";
+/// The lines under the box: what this popup looks through, then the icons and the keys.
+pub(crate) const SEARCH_HEADER: &str = "SEARCH  every Claude conversation on this machine, open or closed, by the words in it\n● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
+pub(crate) const FIND_HEADER: &str = "FIND  only what is open in Ring now, by space, tab, group, folder or text on screen\nEnter: jump   Esc: close";
 
 /// `path` as one word of a shell line.
 pub(crate) fn shell_quote(path: &Path) -> String {
@@ -34,8 +33,8 @@ pub(crate) fn shell_quote(path: &Path) -> String {
 pub fn fzf_command(popup: Popup, exe: &Path, fzf: &Path) -> (PathBuf, Vec<String>) {
     let exe = shell_quote(exe);
     let (rows, prompt, header) = match popup {
-        Popup::Search => ("rows search", "search > ", SEARCH_HEADER),
-        Popup::Find => ("rows find", "find > ", FIND_HEADER),
+        Popup::Search => ("rows search", "all chats > ", SEARCH_HEADER),
+        Popup::Find => ("rows find", "open now > ", FIND_HEADER),
     };
     let args = [
         "--disabled",
@@ -146,7 +145,7 @@ mod tests {
             .into_iter()
             .map(|arg| {
                 arg.replace("rows search", "rows find")
-                    .replace("search > ", "find > ")
+                    .replace("all chats > ", "open now > ")
                     .replace(SEARCH_HEADER, FIND_HEADER)
             })
             .collect();

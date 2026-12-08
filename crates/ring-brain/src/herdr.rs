@@ -169,6 +169,16 @@ impl Herdr {
         Ok(text(&reply["read"], "text").to_string())
     }
 
+    /// The last `lines` lines on a pane's screen, with the colour codes herdr holds for them.
+    pub fn screen_in_colour(&self, pane_id: &str, lines: u32) -> Result<String, HerdrError> {
+        let reply = self.request(
+            "pane.read",
+            json!({"pane_id": pane_id, "source": "recent", "lines": lines, "format": "ansi",
+                "strip_ansi": false}),
+        )?;
+        Ok(text(&reply["read"], "text").to_string())
+    }
+
     /// One request, one reply. Returns the reply's `result`.
     fn request(&self, method: &str, params: Value) -> Result<Value, HerdrError> {
         let stream = UnixStream::connect(&self.socket).map_err(|_| HerdrError::NotRunning)?;
