@@ -955,7 +955,8 @@ pub(in crate::client::shell) fn ring_space_display(
     }
 }
 
-/// ` ▾ name  3 ●`: arrow, name, member count and the most urgent status in the group.
+/// ` ▾ ● name  3`: arrow, the most urgent status in the group, name and member count. The
+/// status sits on the left, in the column where the rows under it show theirs.
 pub(in crate::client::shell) fn render_ring_group_header(
     buffer: &mut Buffer,
     rect: Rect,
@@ -965,31 +966,19 @@ pub(in crate::client::shell) fn render_ring_group_header(
     let palette = &config.palette;
     let arrow = if section.collapsed { "▸" } else { "▾" };
     let icon = super::super::status_icon(section.urgent, config.status_indicators);
+    let lead = format!(" {arrow} ");
     let tail = format!("  {} ", section.members.len());
-    let reserved = display_width(&tail) + display_width(icon) + 3;
+    let reserved = display_width(&lead) + display_width(icon) + 1 + display_width(&tail);
     let label = crate::ui::truncate_end(
         &section.label,
         (rect.width as usize).saturating_sub(reserved as usize),
     );
-    let head = format!(" {arrow} {label}{tail}");
+    let head = format!("{lead}{icon} {label}{tail}");
     let quiet = Style::default()
         .fg(palette.overlay0)
         .add_modifier(Modifier::BOLD);
     put_text(buffer, rect.x, rect.y, rect.width, &head, quiet);
-    if section.id != ring_groups::GroupId::Ungrouped {
-        // A real group's name stands out from the spaces and agents listed under it.
-        put_text(
-            buffer,
-            rect.x.saturating_add(3),
-            rect.y,
-            rect.width.saturating_sub(3),
-            &label,
-            Style::default()
-                .fg(palette.accent)
-                .add_modifier(Modifier::BOLD),
-        );
-    }
-    let icon_x = rect.x.saturating_add(display_width(&head));
+    let icon_x = rect.x.saturating_add(display_width(&lead));
     if icon_x < rect.right() {
         put_text(
             buffer,
@@ -998,6 +987,20 @@ pub(in crate::client::shell) fn render_ring_group_header(
             rect.right() - icon_x,
             icon,
             Style::default().fg(super::super::status_color(section.urgent, palette)),
+        );
+    }
+    let label_x = icon_x.saturating_add(display_width(icon) + 1);
+    if section.id != ring_groups::GroupId::Ungrouped && label_x < rect.right() {
+        // A real group's name stands out from the spaces and agents listed under it.
+        put_text(
+            buffer,
+            label_x,
+            rect.y,
+            rect.right() - label_x,
+            &label,
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
         );
     }
 }

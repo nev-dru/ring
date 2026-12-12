@@ -87,9 +87,21 @@ fn billing_spaces() -> Vec<ClientShellWorkspace> {
     ]
 }
 
+/// A row without the status icon a group header shows between its arrow and its name, so a
+/// test can look for `▾ name` whatever the group's status is.
+fn no_group_status(row: &str) -> String {
+    let mut text = row.to_string();
+    for arrow in ["▾ ", "▸ "] {
+        for icon in ["● ", "○ ", "· ", "× ", "◐ ", "✓ "] {
+            text = text.replace(&format!("{arrow}{icon}"), arrow);
+        }
+    }
+    text
+}
+
 fn position(rows: &[String], needle: &str) -> usize {
     rows.iter()
-        .position(|row| row.contains(needle))
+        .position(|row| no_group_status(row).contains(needle))
         .unwrap_or_else(|| panic!("{needle:?} not in {rows:?}"))
 }
 
@@ -302,6 +314,7 @@ fn second_machine_view_ignores_ring_groups() {
     state.collapsed_groups.insert("ring:billing".into());
     let frame = state.compose(106, 40).expect("frame");
     let text = frame_rows(&frame).join("\n");
+    let text = no_group_status(&text);
     assert!(!text.contains("▾ billing") && !text.contains("▸ billing"));
     assert!(!text.contains("ungrouped") && !text.contains("▾ ---"));
     for label in ["scratch", "invoices", "refunds"] {
@@ -565,10 +578,14 @@ fn agent_groups_sort_groups_first_then_priority_inside_a_group() {
     let frame = state.compose(106, 40).expect("frame");
     let rows = agent_rows_text(&state, &frame);
     // Strip the indent and the group guide line.
-    let names: Vec<_> = rows
+    let plain: Vec<String> = rows.iter().map(|row| no_group_status(row)).collect();
+    let names: Vec<_> = plain
         .iter()
         .map(|row| row.trim_start_matches([' ', '│']).trim_end())
         .collect();
+    // The status comes before the name: an idle group, then a blocked one.
+    assert!(rows[0].starts_with(" ▾ ○ alpha"), "rows: {rows:?}");
+    assert!(rows[2].starts_with(" ▾ ● beta"), "rows: {rows:?}");
     assert!(names[0].starts_with("▾ alpha"), "rows: {rows:?}");
     assert_eq!(names[1], "a-idle");
     assert!(names[2].starts_with("▾ beta"));
@@ -580,7 +597,7 @@ fn agent_groups_sort_groups_first_then_priority_inside_a_group() {
         ["a_idle", "b_blocked", "b_idle", "u_blocked"]
     );
     let blocked = status_icon(AgentStatus::Blocked, state.config.status_indicators);
-    assert!(names[2].contains('2') && names[2].contains(blocked));
+    assert!(names[2].contains('2') && rows[2].contains(blocked));
 }
 
 #[test]
@@ -620,8 +637,13 @@ fn agent_view_order_does_not_duplicate_headers() {
     state.set_snapshot(Box::new(projected));
     let frame = state.compose(106, 40).expect("frame");
     let rows = agent_rows_text(&state, &frame);
-    assert_eq!(rows.iter().filter(|row| row.contains("▾ gee")).count(), 1);
-    assert_eq!(rows.iter().filter(|row| row.contains("▾ aitch")).count(), 1);
+    let headers = |name: &str| {
+        let wanted = format!("▾ {name}");
+        rows.iter()
+            .filter(|row| no_group_status(row).contains(&wanted))
+            .count()
+    };
+    assert_eq!((headers("gee"), headers("aitch")), (1, 1));
     // Groups by name; the view's order is kept inside each group.
     assert_eq!(agent_hit_order(&state), ["h1", "g2", "g1"]);
 }
@@ -661,7 +683,7 @@ fn collapsed_agent_group_shows_count_and_keeps_focused_agent() {
     let frame = state.compose(106, 40).expect("frame");
     let rows = agent_rows_text(&state, &frame);
     assert_eq!(rows.len(), 2, "rows: {rows:?}");
-    assert!(rows[0].contains("▸ alpha") && rows[0].contains('3'));
+    assert!(no_group_status(&rows[0]).contains("▸ alpha") && rows[0].contains('3'));
     assert_eq!(rows[1].trim_start_matches([' ', '│']), "a-two");
     assert!(state
         .hits
@@ -781,6 +803,7 @@ fn second_machine_agents_panel_ignores_ring_tokens() {
     state.set_snapshot(Box::new(projected));
     let frame = state.compose(106, 40).expect("frame");
     let text = frame_rows(&frame).join("\n");
+    let text = no_group_status(&text);
     assert!(!text.contains('▶') && !text.contains("▾ alpha") && !text.contains("waiting"));
     assert!(state.hits.ring_headers.is_empty());
 }
@@ -1790,7 +1813,7 @@ fn grouped_rows_sit_under_a_guide_line_and_group_names_use_the_accent_colour() {
     let rows = space_rows(&state, &frame);
     let header = position(&rows, "▾ billing");
     assert!(
-        rows[header].starts_with(" ▾ billing"),
+        rows[header].starts_with(" ▾ ● billing  2"),
         "header: {:?}",
         rows[header]
     );
