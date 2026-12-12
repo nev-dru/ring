@@ -32,9 +32,11 @@ pub(crate) fn shell_quote(path: &Path) -> String {
 /// tab-separated fields and fzf shows the fourth.
 pub fn fzf_command(popup: Popup, exe: &Path, fzf: &Path) -> (PathBuf, Vec<String>) {
     let exe = shell_quote(exe);
-    let (rows, prompt, header) = match popup {
-        Popup::Search => ("rows search", "all chats > ", SEARCH_HEADER),
-        Popup::Find => ("rows find", "open now > ", FIND_HEADER),
+    // Search waits for a pause in typing, so a word does not start a disk search per letter.
+    // Find only asks herdr, which is quick, so it answers each letter at once.
+    let (rows, wait, prompt, header) = match popup {
+        Popup::Search => ("rows search", "sleep 0.2; ", "all chats > ", SEARCH_HEADER),
+        Popup::Find => ("rows find", "", "open now > ", FIND_HEADER),
     };
     let args = [
         "--disabled",
@@ -53,8 +55,7 @@ pub fn fzf_command(popup: Popup, exe: &Path, fzf: &Path) -> (PathBuf, Vec<String
         "--bind",
         &format!("start:reload:{exe} {rows}"),
         "--bind",
-        // A short wait, so typing a word does not start a search per letter.
-        &format!("change:reload:sleep 0.2; {exe} {rows} {{q}} || true"),
+        &format!("change:reload:{wait}{exe} {rows} {{q}} || true"),
         "--preview",
         &format!("{exe} preview {{1}} {{2}} {{3}} {{q}}"),
         "--preview-window",
@@ -140,11 +141,15 @@ mod tests {
     }
 
     #[test]
-    fn search_and_find_differ_only_in_rows_prompt_and_header() {
+    fn search_and_find_differ_only_in_rows_wait_prompt_and_header() {
+        // Search waits for a pause in typing: each search reads the disk. Find does not wait.
+        let waits = |popup| args(popup).iter().any(|arg| arg.contains("sleep"));
+        assert!(waits(Popup::Search) && !waits(Popup::Find));
         let as_find: Vec<String> = args(Popup::Search)
             .into_iter()
             .map(|arg| {
-                arg.replace("rows search", "rows find")
+                arg.replace("sleep 0.2; ", "")
+                    .replace("rows search", "rows find")
                     .replace("all chats > ", "open now > ")
                     .replace(SEARCH_HEADER, FIND_HEADER)
             })
