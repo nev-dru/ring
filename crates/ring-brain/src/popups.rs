@@ -399,7 +399,7 @@ pub(crate) fn timing(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
         "read every screen, one by one",
         ms(start)
     ));
-    reads.sort_by(|a, b| b.0.cmp(&a.0));
+    reads.sort_by_key(|read| std::cmp::Reverse(read.0));
     for (took, line) in reads.iter().take(5) {
         text.push_str(&format!("  slowest: {took} ms  {line}\n"));
     }
