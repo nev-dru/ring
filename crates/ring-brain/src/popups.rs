@@ -337,6 +337,67 @@ fn colours_only(screen: &str) -> String {
     text
 }
 
+/// A coloured screen made to fit a preview of `lines` by `columns`: the newest lines that
+/// fit, each cut at the width with `…`, so nothing wraps. Colour codes take no room.
+fn fit(screen: &str, size: Option<(usize, usize)>) -> String {
+    let Some((lines, columns)) = size else {
+        return screen.to_string();
+    };
+    // A line as (text or colour code, whether it takes room).
+    let pieces = |line: &str| -> Vec<(String, bool)> {
+        let mut pieces = Vec::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                let mut code = String::from(c);
+                code.extend(chars.by_ref().take_while(|c| *c != 'm'));
+                code.push('m');
+                pieces.push((code, false));
+            } else {
+                pieces.push((c.to_string(), true));
+            }
+        }
+        pieces
+    };
+    let mut rows: Vec<Vec<(String, bool)>> = screen.lines().map(pieces).collect();
+    let blank = |row: &Vec<(String, bool)>| {
+        row.iter()
+            .all(|(text, shown)| !shown || text.trim().is_empty())
+    };
+    while rows.last().is_some_and(blank) {
+        rows.pop();
+    }
+    let mut text = String::new();
+    for row in &rows[rows.len().saturating_sub(lines)..] {
+        let wide = row.iter().filter(|(_, shown)| *shown).count() > columns;
+        let mut room = if wide {
+            columns.saturating_sub(1)
+        } else {
+            columns
+        };
+        for (piece, shown) in row {
+            if *shown && room == 0 {
+                break;
+            }
+            room -= usize::from(*shown);
+            text.push_str(piece);
+        }
+        if wide {
+            text.push_str(&format!("…{RESET}"));
+        }
+        text.push('\n');
+    }
+    text.push_str(RESET);
+    text
+}
+
+/// The room fzf gives the preview, less `taken` lines, when fzf says.
+fn preview_room(taken: usize) -> Option<(usize, usize)> {
+    let number = |name: &str| std::env::var(name).ok()?.parse::<usize>().ok();
+    let lines = number("FZF_PREVIEW_LINES")?.saturating_sub(taken).max(1);
+    Some((lines, number("FZF_PREVIEW_COLUMNS")?.max(1)))
+}
+
 /// `ring preview <kind> <id> <folder> <term…>`: the preview pane for one row. Always 0, and
 /// silent for anything it does not know: it runs inside the picker.
 pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
@@ -352,7 +413,7 @@ pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
                 .unwrap_or_default();
             format!(
                 "{YELLOW}the screen of this tab now{RESET}\n\n{}",
-                colours_only(&screen)
+                fit(&colours_only(&screen), preview_room(2))
             )
         }
         _ => String::new(),
@@ -817,6 +878,24 @@ mod tests {
         let (code, out, _) = ring(&env, &["rows", "find"], "");
         assert_eq!((code, fields(out.trim_end())[0]), (0, "note"));
         assert!(out.contains("Ring is not running"), "{out}");
+    }
+
+    #[test]
+    fn a_screen_is_cut_to_the_preview_and_not_wrapped() {
+        let red = "\u{1b}[31m";
+        let screen = format!("one\ntwo\n{red}abcdefghij{RESET}\nlast line\n\n\n{RESET}");
+        // The newest lines that fit, each cut to the width; colour codes take no room.
+        assert_eq!(
+            fit(&screen, Some((2, 6))),
+            format!("{red}abcde…{RESET}\nlast …{RESET}\n{RESET}")
+        );
+        // Room for everything: nothing is cut, and the blank end is gone.
+        assert_eq!(
+            fit(&screen, Some((10, 40))),
+            format!("one\ntwo\n{red}abcdefghij{RESET}\nlast line\n{RESET}")
+        );
+        // No size known: as it came.
+        assert_eq!(fit(&screen, None), screen);
     }
 
     #[test]
