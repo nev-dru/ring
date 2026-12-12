@@ -49,6 +49,7 @@ ring reset          stop Ring and wipe its saved layout and groups (asks first)
 ring install-hooks  add Ring's two hooks to ~/.claude/settings.json (shows the change, asks first)
 ring remove-hooks   take Ring's hooks out of it again (both take --settings <path>)
 ring daemon         run the part that keeps the queue and groups (started for you by `ring`)
+ring timing [word]  time what Search and Find ask herdr and Claude for, to see what is slow
 ring help           show this text
 (ring rows, ring preview and ring open are used by the popups)
 ";
@@ -120,6 +121,7 @@ pub fn run(
         "open" => popups::open(args, env, input, out, err),
         "status" => status(env, out),
         "stats" => stats(env, out),
+        "timing" => popups::timing(args, env, out),
         "sweep" => crate::sweep::run(env, &mut reentry::read_key, input, out),
         "stop" => stop(env, out),
         "reset" => reset(env, input, out),

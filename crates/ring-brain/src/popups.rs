@@ -361,6 +361,75 @@ pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
     0
 }
 
+/// `ring timing [word]`: how long each thing Search and Find ask for takes, in milliseconds.
+/// It prints pane ids and agent names only, so the output is safe to share.
+pub(crate) fn timing(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
+    let ms = |since: std::time::Instant| since.elapsed().as_millis();
+    let herdr = herdr(env);
+    let start = std::time::Instant::now();
+    let panes = match herdr.open_panes() {
+        Ok(panes) => panes,
+        Err(error) => {
+            let _ = writeln!(out, "ring timing: herdr did not answer: {error:?}");
+            return 1;
+        }
+    };
+    let mut text = format!("ring timing: {} panes\n", panes.len());
+    text.push_str(&format!("{:<34}{} ms\n", "list the panes", ms(start)));
+    // One screen at a time, to see what a single read costs.
+    let start = std::time::Instant::now();
+    let mut reads: Vec<(u128, String)> = panes
+        .iter()
+        .map(|pane| {
+            let one = std::time::Instant::now();
+            let result = match herdr.screen(&pane.pane_id, find::SCREEN_LINES) {
+                Ok(screen) => format!("ok, {} bytes", screen.len()),
+                Err(error) => format!("FAILED: {error:?}"),
+            };
+            let agent = pane.agent.as_deref().unwrap_or("-");
+            (ms(one), format!("{} {agent} {result}", pane.pane_id))
+        })
+        .collect();
+    let failed = reads
+        .iter()
+        .filter(|(_, line)| line.contains("FAILED"))
+        .count();
+    text.push_str(&format!(
+        "{:<34}{} ms, {failed} failed\n",
+        "read every screen, one by one",
+        ms(start)
+    ));
+    reads.sort_by(|a, b| b.0.cmp(&a.0));
+    for (took, line) in reads.iter().take(5) {
+        text.push_str(&format!("  slowest: {took} ms  {line}\n"));
+    }
+    let word = args.get(1).map_or("zzzzqq", String::as_str);
+    let start = std::time::Instant::now();
+    let found = find::found(&herdr, &env.paths, &env.home, word).map(|rows| rows.len());
+    text.push_str(&format!(
+        "{:<34}{} ms ({found:?} rows)\n",
+        format!("find \"{word}\", as the popup does"),
+        ms(start)
+    ));
+    let start = std::time::Instant::now();
+    let outside = live::outside_sessions(&search_env(env).claude).map(|ids| ids.len());
+    text.push_str(&format!(
+        "{:<34}{} ms ({outside:?} sessions)\n",
+        "ask Claude what is open",
+        ms(start)
+    ));
+    let start = std::time::Instant::now();
+    let mut rows = Vec::new();
+    search_rows(env, word, &mut rows);
+    text.push_str(&format!(
+        "{:<34}{} ms\n",
+        format!("search \"{word}\", as the popup does"),
+        ms(start)
+    ));
+    let _ = out.write_all(text.as_bytes());
+    0
+}
+
 /// `ring open <kind> <id> <folder>`: what Enter does on a row.
 pub(crate) fn open(
     args: &[String],
@@ -748,6 +817,30 @@ mod tests {
         let (code, out, _) = ring(&env, &["rows", "find"], "");
         assert_eq!((code, fields(out.trim_end())[0]), (0, "note"));
         assert!(out.contains("Ring is not running"), "{out}");
+    }
+
+    #[test]
+    fn timing_reports_each_step_without_titles() {
+        let (env, fake) = setup("timing");
+        let (code, out, _) = ring(&env, &["timing", "ledger"], "");
+        assert_eq!(code, 0, "{out}");
+        for wanted in [
+            "ring timing: ",
+            "list the panes",
+            "read every screen, one by one",
+            "slowest: ",
+            "find \"ledger\", as the popup does",
+            "ask Claude what is open",
+            "search \"ledger\", as the popup does",
+        ] {
+            assert!(out.contains(wanted), "{wanted}: {out}");
+        }
+        // Pane ids and agents only: no titles, folders or text from a screen.
+        assert!(
+            !out.contains("billing") && !out.contains("missing token"),
+            "{out}"
+        );
+        drop(fake);
     }
 
     #[test]
