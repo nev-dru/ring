@@ -1874,10 +1874,9 @@ fn grouped_rows_sit_under_a_guide_line_and_group_names_use_the_accent_colour() {
         let (x, y) = cell_symbol_position(&frame, body, needle);
         frame.cells[y as usize * frame.width as usize + x as usize].fg
     };
-    // A named group's title is accent-coloured; neither a space's name nor the plain
-    // "ungrouped" title is.
+    // Every group's title is accent-coloured, the default group's too; a space's name is not.
     assert_ne!(fg("billing"), fg("invoices"));
-    assert_ne!(fg("billing"), fg("---"));
+    assert_eq!(fg("billing"), fg("---"));
     assert_ne!(
         fg("│"),
         fg("invoices"),

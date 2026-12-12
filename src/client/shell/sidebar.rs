@@ -990,8 +990,8 @@ pub(in crate::client::shell) fn render_ring_group_header(
         );
     }
     let label_x = icon_x.saturating_add(display_width(icon) + 1);
-    if section.id != ring_groups::GroupId::Ungrouped && label_x < rect.right() {
-        // A real group's name stands out from the spaces and agents listed under it.
+    if label_x < rect.right() {
+        // A group's name stands out from the spaces and agents listed under it.
         put_text(
             buffer,
             label_x,
