@@ -338,8 +338,9 @@ fn colours_only(screen: &str) -> String {
 }
 
 /// A coloured screen made to fit a preview of `lines` by `columns`: the newest lines that
-/// fit, each cut at the width with `…`, so nothing wraps. Colour codes take no room.
-fn fit(screen: &str, size: Option<(usize, usize)>) -> String {
+/// fit, each cut at the width with `…`, so nothing wraps. Colour codes take no room. With a
+/// `shift`, each line starts that many characters in, after a `…`.
+fn fit(screen: &str, size: Option<(usize, usize)>, shift: usize) -> String {
     let Some((lines, columns)) = size else {
         return screen.to_string();
     };
@@ -369,13 +370,27 @@ fn fit(screen: &str, size: Option<(usize, usize)>) -> String {
     }
     let mut text = String::new();
     for row in &rows[rows.len().saturating_sub(lines)..] {
-        let wide = row.iter().filter(|(_, shown)| *shown).count() > columns;
+        let length = row.iter().filter(|(_, shown)| *shown).count();
+        // What is left of the width once the mark for a moved line is drawn.
+        let columns = match shift > 0 && length > 0 {
+            true => {
+                text.push('…');
+                columns.saturating_sub(1)
+            }
+            false => columns,
+        };
+        let wide = length.saturating_sub(shift) > columns;
         let mut room = if wide {
             columns.saturating_sub(1)
         } else {
             columns
         };
+        let mut skip = shift;
         for (piece, shown) in row {
+            if *shown && skip > 0 {
+                skip -= 1;
+                continue;
+            }
             if *shown && room == 0 {
                 break;
             }
@@ -389,6 +404,33 @@ fn fit(screen: &str, size: Option<(usize, usize)>) -> String {
     }
     text.push_str(RESET);
     text
+}
+
+/// The file that holds how far the preview is moved sideways: the picker names it.
+pub(crate) const SHIFT_FILE: &str = "RING_PREVIEW_SHIFT";
+
+/// How far the preview is moved, from the file at `path`. No file: not moved.
+fn shift_at(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Move the preview `by` characters (left when negative), never past the left edge.
+fn move_shift(path: &Path, by: i64) -> usize {
+    let moved = (shift_at(path) as i64).saturating_add(by).max(0) as usize;
+    let _ = std::fs::write(path, moved.to_string());
+    moved
+}
+
+/// `ring shift <n>`: what shift+arrow does in a popup. Silent: it runs inside the picker.
+pub(crate) fn shift(args: &[String]) -> i32 {
+    let by = args.get(1).and_then(|by| by.parse::<i64>().ok());
+    if let (Some(by), Some(file)) = (by, std::env::var_os(SHIFT_FILE)) {
+        move_shift(Path::new(&file), by);
+    }
+    0
 }
 
 /// The room fzf gives the preview, less `taken` lines, when fzf says.
@@ -413,7 +455,11 @@ pub(crate) fn preview(args: &[String], env: &Env, out: &mut dyn Write) -> i32 {
                 .unwrap_or_default();
             format!(
                 "{YELLOW}the screen of this tab now{RESET}\n\n{}",
-                fit(&colours_only(&screen), preview_room(2))
+                fit(
+                    &colours_only(&screen),
+                    preview_room(2),
+                    std::env::var_os(SHIFT_FILE).map_or(0, |file| shift_at(Path::new(&file)))
+                )
             )
         }
         _ => String::new(),
@@ -887,16 +933,35 @@ mod tests {
         let screen = format!("one\ntwo\n{red}abcdefghij{RESET}\nlast line\n\n\n{RESET}");
         // The newest lines that fit, each cut to the width; colour codes take no room.
         assert_eq!(
-            fit(&screen, Some((2, 6))),
+            fit(&screen, Some((2, 6)), 0),
             format!("{red}abcde…{RESET}\nlast …{RESET}\n{RESET}")
         );
         // Room for everything: nothing is cut, and the blank end is gone.
         assert_eq!(
-            fit(&screen, Some((10, 40))),
+            fit(&screen, Some((10, 40)), 0),
             format!("one\ntwo\n{red}abcdefghij{RESET}\nlast line\n{RESET}")
         );
         // No size known: as it came.
-        assert_eq!(fit(&screen, None), screen);
+        assert_eq!(fit(&screen, None, 0), screen);
+        // Moved 3 to the right: each line starts 3 further in, after a mark that says so.
+        // A colour that began in the part moved past still applies.
+        assert_eq!(
+            fit(&screen, Some((2, 6)), 3),
+            format!("…{red}defg…{RESET}\n…t li…{RESET}\n{RESET}")
+        );
+        assert_eq!(
+            fit(&screen, Some((2, 40)), 3),
+            format!("…{red}defghij{RESET}\n…t line\n{RESET}")
+        );
+    }
+
+    #[test]
+    fn the_preview_moves_sideways_in_steps_and_stops_at_the_left_edge() {
+        let file = crate::testing::temp_dir("shift").join("shift");
+        assert_eq!(shift_at(&file), 0);
+        assert_eq!((move_shift(&file, 20), shift_at(&file)), (20, 20));
+        assert_eq!(move_shift(&file, 20), 40);
+        assert_eq!(move_shift(&file, -100), 0);
     }
 
     #[test]

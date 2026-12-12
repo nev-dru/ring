@@ -51,7 +51,7 @@ ring remove-hooks   take Ring's hooks out of it again (both take --settings <pat
 ring daemon         run the part that keeps the queue and groups (started for you by `ring`)
 ring timing [word]  time what Search and Find ask herdr and Claude for, to see what is slow
 ring help           show this text
-(ring rows, ring preview and ring open are used by the popups)
+(ring rows, ring preview, ring shift and ring open are used by the popups)
 ";
 
 /// What the command needs to know about where it runs.
@@ -118,6 +118,7 @@ pub fn run(
         "find" => popups::popup(Popup::Find, env, input, out),
         "rows" => popups::rows(args, env, out, err),
         "preview" => popups::preview(args, env, out),
+        "shift" => popups::shift(args),
         "open" => popups::open(args, env, input, out, err),
         "status" => status(env, out),
         "stats" => stats(env, out),

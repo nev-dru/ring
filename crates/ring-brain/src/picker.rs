@@ -19,8 +19,8 @@ pub enum PickError {
 }
 
 /// The lines under the box: what this popup looks through, then the icons and the keys.
-pub(crate) const SEARCH_HEADER: &str = "SEARCH  every Claude conversation on this machine, open or closed, by the words in it; several words: each must be there\n● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
-pub(crate) const FIND_HEADER: &str = "FIND  only what is open in Ring now, by space, tab, group, folder or text on screen; several words: each must be there\nEnter: jump   Esc: close";
+pub(crate) const SEARCH_HEADER: &str = "SEARCH  every Claude chat on this machine, open or closed. Several words: all must match\n● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
+pub(crate) const FIND_HEADER: &str = "FIND  open in Ring now: space, tab, group, folder, screen text. Several words: all must match\nEnter: jump   shift+←/→: move the preview sideways   Esc: close";
 
 /// `path` as one word of a shell line.
 pub(crate) fn shell_quote(path: &Path) -> String {
@@ -58,6 +58,10 @@ pub fn fzf_command(popup: Popup, exe: &Path, fzf: &Path) -> (PathBuf, Vec<String
         &format!("change:reload:{wait}{exe} {rows} {{q}} || true"),
         "--preview",
         &format!("{exe} preview {{1}} {{2}} {{3}} {{q}}"),
+        "--bind",
+        &format!("shift-right:execute-silent({exe} shift 20)+refresh-preview"),
+        "--bind",
+        &format!("shift-left:execute-silent({exe} shift -20)+refresh-preview"),
         "--preview-window",
         "down,45%,wrap",
     ];
@@ -77,16 +81,21 @@ pub(crate) fn chosen(line: &str) -> Option<(String, String, String)> {
 /// Run fzf and return the chosen row's fields, or `None` when it was closed without a choice.
 pub fn pick(popup: Popup, env: &SearchEnv) -> Result<Option<(String, String, String)>, PickError> {
     let (program, args) = fzf_command(popup, &env.exe, &env.fzf);
+    // Where shift+arrow keeps how far the preview is moved, for this popup only.
+    let shift_file = std::env::temp_dir().join(format!("ring-shift-{}", std::process::id()));
     // No input of its own: the rows come from the `start` reload. fzf draws on the terminal.
     let output = Command::new(program)
         .args(args)
+        .env(crate::popups::SHIFT_FILE, &shift_file)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => PickError::FzfMissing,
             _ => PickError::FzfFailed(error.to_string()),
-        })?;
+        });
+    let _ = std::fs::remove_file(&shift_file);
+    let output = output?;
     match output.status.code() {
         Some(0) => Ok(chosen(&String::from_utf8_lossy(&output.stdout))),
         // 1: nothing matched. 130: closed with Esc or ctrl+c.
@@ -155,6 +164,11 @@ mod tests {
             })
             .collect();
         assert_eq!(as_find, args(Popup::Find));
+        // Both can move the preview sideways.
+        for (key, by) in [("shift-right", "20"), ("shift-left", "-20")] {
+            let bind = format!("{key}:execute-silent('/tmp/a b/ring' shift {by})+refresh-preview");
+            assert!(args(Popup::Find).contains(&bind), "{bind}");
+        }
         assert_ne!(args(Popup::Search), args(Popup::Find));
     }
 
