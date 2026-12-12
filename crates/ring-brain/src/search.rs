@@ -58,7 +58,8 @@ pub struct Hit {
     /// Who said the matching message; `None` in the recent list.
     pub role: Option<Role>,
     pub text: String,
-    /// How many of the conversation's messages hold the term; 0 in the recent list.
+    /// How many of the conversation's messages hold the term; with several words, that number
+    /// for each word, added up. 0 in the recent list.
     pub count: usize,
     /// The title Claude Code gave the conversation, if any.
     pub title: Option<String>,
@@ -70,13 +71,29 @@ pub enum SearchError {
     RgFailed(String),
 }
 
-/// Recent conversations when `term` is empty, else conversations whose text holds `term`.
+/// The words of a query: what is between its spaces, each once. A word of one character is
+/// left out, so the list does not empty each time a new word is started.
+pub fn words(term: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = Vec::new();
+    for word in term.split_whitespace() {
+        let known = words
+            .iter()
+            .any(|other| other.to_lowercase() == word.to_lowercase());
+        if word.chars().count() > 1 && !known {
+            words.push(word);
+        }
+    }
+    words
+}
+
+/// Recent conversations when `term` is empty, else the conversations that hold every word of
+/// `term`. A term with no word of two characters or more finds nothing.
 pub fn hits(env: &SearchEnv, term: &str) -> Result<Vec<Hit>, SearchError> {
-    let term = term.trim();
-    match term.chars().count() {
-        0 => Ok(recent(env)),
-        1 => Ok(Vec::new()),
-        _ => matching(env, term),
+    let words = words(term);
+    match (term.trim().is_empty(), words.is_empty()) {
+        (true, _) => Ok(recent(env)),
+        (false, true) => Ok(Vec::new()),
+        (false, false) => matching(env, &words),
     }
 }
 
@@ -210,7 +227,7 @@ fn first_prompt(file: &Transcript) -> Option<Hit> {
     })
 }
 
-/// A search term in the forms the scan needs.
+/// One word of a search term in the forms the scan needs.
 struct Needle {
     /// As typed.
     term: String,
@@ -270,7 +287,18 @@ fn contains_ignoring_ascii_case(hay: &[u8], needle: &[u8]) -> bool {
     false
 }
 
-/// The transcripts `rg` says hold the term. `rg` is given the term as it is written in the
+/// The transcripts `rg` says hold every word: one `rg` per word, side by side.
+fn files_holding_all(env: &SearchEnv, words: &[&str]) -> Result<Vec<PathBuf>, SearchError> {
+    let mut lists = parallel_map(words, |word| files_holding(env, word)).into_iter();
+    let mut files = lists.next().unwrap_or(Ok(Vec::new()))?;
+    for list in lists {
+        let list: std::collections::HashSet<PathBuf> = list?.into_iter().collect();
+        files.retain(|file| list.contains(file));
+    }
+    Ok(files)
+}
+
+/// The transcripts `rg` says hold the word. `rg` is given the word as it is written in the
 /// file (JSON-escaped), as a fixed string after `--`, so it is never an option or a pattern.
 fn files_holding(env: &SearchEnv, term: &str) -> Result<Vec<PathBuf>, SearchError> {
     let output = std::process::Command::new(&env.rg)
@@ -300,12 +328,15 @@ fn files_holding(env: &SearchEnv, term: &str) -> Result<Vec<PathBuf>, SearchErro
     }
 }
 
-fn matching(env: &SearchEnv, term: &str) -> Result<Vec<Hit>, SearchError> {
-    // rg also lists files that hold the term only in metadata, so every listed file is read
+fn matching(env: &SearchEnv, words: &[&str]) -> Result<Vec<Hit>, SearchError> {
+    // rg also lists files that hold a word only in metadata, so every listed file is read
     // and the limit is applied to the conversations that really matched.
-    let files = newest(&env.projects_dir, files_holding(env, term)?.into_iter());
-    let needle = Needle::new(term);
-    let mut found: Vec<Hit> = parallel_map(&files, |file| matches_in(file, &needle))
+    let files = newest(
+        &env.projects_dir,
+        files_holding_all(env, words)?.into_iter(),
+    );
+    let needles: Vec<Needle> = words.iter().map(|word| Needle::new(word)).collect();
+    let mut found: Vec<Hit> = parallel_map(&files, |file| matches_in(file, &needles))
         .into_iter()
         .flatten()
         .collect();
@@ -319,17 +350,19 @@ fn matching(env: &SearchEnv, term: &str) -> Result<Vec<Hit>, SearchError> {
     Ok(found)
 }
 
-/// One conversation's row for a term: how many of its messages hold the term, and the best
-/// of them to show. Best is what the user typed, then Claude, then tool output; the newest
-/// within each. `None` when no message holds the term.
-fn matches_in(file: &Transcript, needle: &Needle) -> Option<Hit> {
+/// One conversation's row for the words of a term: how many of its messages hold each word,
+/// and the best message to show. Best is the one that holds the most of the words; then what
+/// the user typed, then Claude, then tool output; the newest within each. `None` unless every
+/// word is in some message; the words need not be in the same one.
+fn matches_in(file: &Transcript, needles: &[Needle]) -> Option<Hit> {
     let (mut known, mut folder, mut title) = (false, None::<String>, None::<String>);
-    let mut best: Option<(Role, String)> = None;
-    let mut count = 0;
+    // How many of the words the best message holds, who said it, and its text.
+    let mut best: Option<(usize, Role, String)> = None;
+    let mut counts = vec![0_usize; needles.len()];
     // What the user first typed names a conversation that has no title. It is near the top.
     let (mut prompt, mut early) = (None::<String>, PROMPT_WITHIN);
     read_lines(&file.path, |raw| {
-        let wanted = needle.may_be_in(raw);
+        let wanted = needles.iter().any(|needle| needle.may_be_in(raw));
         let titled = raw.contains("\"ai-title\"");
         let opening = early > 0 && prompt.is_none();
         early = early.saturating_sub(1);
@@ -350,23 +383,37 @@ fn matches_in(file: &Transcript, needle: &Needle) -> Option<Hit> {
         {
             prompt = Some(snippet(&first.text, "", SNIPPET));
         }
-        if let Some(message) = message.filter(|m| wanted && needle.is_in(&m.text)) {
-            count += 1;
-            // A later message of the same kind replaces an earlier one.
-            if best.as_ref().is_none_or(|(role, _)| message.role <= *role) {
-                best = Some((message.role, message.text));
+        if let Some(message) = message.filter(|_| wanted) {
+            let mut held = 0;
+            for (count, needle) in counts.iter_mut().zip(needles) {
+                if needle.is_in(&message.text) {
+                    *count += 1;
+                    held += 1;
+                }
+            }
+            // A later message that is as good replaces an earlier one.
+            let better = best.as_ref().is_none_or(|(most, role, _)| {
+                held > *most || (held == *most && message.role <= *role)
+            });
+            if held > 0 && better {
+                best = Some((held, message.role, message.text));
             }
         }
         true
     });
-    let (role, text) = best.filter(|_| known)?;
+    let (_, role, text) = best.filter(|_| known && counts.iter().all(|count| *count > 0))?;
+    let term = needles
+        .iter()
+        .map(|needle| needle.term.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(Hit {
         id: file.id.clone(),
         folder: folder.unwrap_or_default(),
         modified: file.modified,
         role: Some(role),
-        text: snippet(&text, &needle.term, SNIPPET),
-        count,
+        text: snippet(&text, &term, SNIPPET),
+        count: counts.iter().sum(),
         title: title.or(prompt),
     })
 }
@@ -383,13 +430,18 @@ fn find_ignoring_case(chars: &[char], needle: &str) -> Option<usize> {
         .position(|window| window.iter().map(lower).eq(needle.iter().copied()))
 }
 
-/// The text around `term`, cut to `width`, one line. `…` in front when the start was cut.
+/// The text around the first of `term`'s words in it, cut to `width`, one line. `…` in front
+/// when the start was cut.
 pub fn snippet(text: &str, term: &str, width: usize) -> String {
     let chars: Vec<char> = one_line(text).chars().collect();
     if chars.len() <= width {
         return chars.into_iter().collect();
     }
-    let at = find_ignoring_case(&chars, term).unwrap_or(0);
+    let at = words(term)
+        .iter()
+        .filter_map(|word| find_ignoring_case(&chars, word))
+        .min()
+        .unwrap_or(0);
     let start = at.saturating_sub(width / 3).min(chars.len() - width);
     let body: String = chars[start..start + width].iter().collect();
     if start > 0 {
@@ -399,23 +451,39 @@ pub fn snippet(text: &str, term: &str, width: usize) -> String {
     }
 }
 
-/// `text` with `on` and `off` around every place `term` is, ignoring case.
+/// `text` with `on` and `off` around every place one of `term`'s words is, ignoring case.
 pub fn highlight(text: &str, term: &str, on: &str, off: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
-    let width = term.chars().count();
+    let words = words(term);
     let part = |range: &[char]| range.iter().collect::<String>();
     let (mut marked, mut from) = (String::new(), 0);
-    while let Some(found) = find_ignoring_case(&chars[from..], term) {
-        let (start, end) = (from + found, from + found + width);
+    loop {
+        // The next place any word is; where two start together, the longer one.
+        let next = words
+            .iter()
+            .filter_map(|word| {
+                let found = find_ignoring_case(&chars[from..], word)?;
+                Some((from + found, word.chars().count()))
+            })
+            .min_by_key(|(start, width)| (*start, std::cmp::Reverse(*width)));
+        let Some((start, width)) = next else {
+            break;
+        };
         marked.push_str(&format!(
             "{}{on}{}{off}",
             part(&chars[from..start]),
-            part(&chars[start..end])
+            part(&chars[start..start + width])
         ));
-        from = end;
+        from = start + width;
     }
     marked.push_str(&part(&chars[from..]));
     marked
+}
+
+/// The words as they are named in a heading: `"a"`, or `"a" or "b"`.
+fn named(words: &[&str]) -> String {
+    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+    quoted.join(" or ")
 }
 
 /// "now", "5m", "3h", "2d".
@@ -445,8 +513,9 @@ fn bare_tool_call(text: &str) -> bool {
 }
 
 /// The preview of a conversation: a heading line, then the messages. For a term: the messages
-/// that hold it, the newest first, each cut around the term. With no term, or when no message
-/// holds it: the end of the conversation, without tool output.
+/// that hold one of its words, each cut around the word; the ones that hold more of the words
+/// first, the newest first within those. With no term, or when no message holds a word: the
+/// end of the conversation, without tool output.
 pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
     let path = valid_id(id)
         .then(|| entries(&env.projects_dir).map(|project| project.join(format!("{id}.jsonl"))))
@@ -454,9 +523,10 @@ pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
     let Some(path) = path else {
         return "No transcript found.\n".to_string();
     };
-    let term = term.trim();
-    let needle = (term.chars().count() > 1).then(|| Needle::new(term));
-    let (mut said, mut matching): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let words = words(term);
+    let needles: Vec<Needle> = words.iter().map(|word| Needle::new(word)).collect();
+    // A matching message with how many of the words it holds.
+    let (mut said, mut matching): (Vec<String>, Vec<(usize, String)>) = (Vec::new(), Vec::new());
     read_lines(&path, |raw| {
         let Some(message) = Line::parse(raw).and_then(|line| line.message()) else {
             return true;
@@ -467,8 +537,12 @@ pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
             Role::Tool => "tool",
         };
         let line = format!("{who:<6}  {}", snippet(&message.text, term, PREVIEW_WIDTH));
-        if needle.as_ref().is_some_and(|n| n.is_in(&message.text)) {
-            matching.push(line);
+        let held = needles
+            .iter()
+            .filter(|needle| needle.is_in(&message.text))
+            .count();
+        if held > 0 {
+            matching.push((held, line));
         } else if message.role != Role::Tool && !bare_tool_call(&message.text) {
             said.push(line);
         }
@@ -478,18 +552,32 @@ pub fn preview(env: &SearchEnv, id: &str, term: &str) -> String {
     let (heading, shown): (String, Vec<String>) = if matching.is_empty() {
         let shown = said.split_off(said.len().saturating_sub(6));
         let end = format!("last {}, newest at the bottom", count(shown.len()));
-        match needle {
-            Some(_) => (format!("No message with \"{term}\". The {end}"), shown),
-            None => (format!("The {end}"), shown),
+        match words.is_empty() {
+            false => (
+                format!("No message with {}. The {end}", named(&words)),
+                shown,
+            ),
+            true => (format!("The {end}"), shown),
         }
     } else {
         let all = matching.len();
-        let shown: Vec<String> = matching.into_iter().rev().take(PREVIEW_MATCHES).collect();
+        matching.reverse();
+        // A stable sort: the newest stay first among messages that hold as many words.
+        matching.sort_by_key(|(held, _)| std::cmp::Reverse(*held));
+        let shown: Vec<String> = matching
+            .into_iter()
+            .take(PREVIEW_MATCHES)
+            .map(|(_, line)| line)
+            .collect();
         let of = match shown.len() == all {
             true => count(all),
             false => format!("{} of {}", shown.len(), count(all)),
         };
-        (format!("{of} with \"{term}\", newest first"), shown)
+        let order = match words.len() {
+            1 => "newest first",
+            _ => "the ones with the most words first",
+        };
+        (format!("{of} with {}, {order}", named(&words)), shown)
     };
     // The first line says what the rest is. It starts with "# " so the popup can colour it.
     let mut text = format!("# {heading}\n{}", shown.join("\n"));
@@ -757,6 +845,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn several_words_find_the_conversations_that_hold_every_one() {
+        let both: &[(Role, &str)] = &[
+            (Role::Typed, "the ledger first"),
+            (Role::Claude, "the invoice later"),
+        ];
+        let together: &[(Role, &str)] = &[
+            (Role::Tool, "ledger"),
+            (Role::Claude, "an Invoice in the Ledger"),
+            (Role::Typed, "ledger"),
+            (Role::Typed, "invoice"),
+        ];
+        let dir = projects(
+            "words",
+            &[
+                ("/r/a", "apart", 900, both),
+                ("/r/b", "one-word", 800, &[(Role::Typed, "ledger ledger")]),
+                ("/r/c", "together", 100, together),
+            ],
+        );
+        let env = rg_env!(&dir);
+        // Each word must be there, in the same message or not. The count is the messages that
+        // hold each word, added up, and the larger count comes first.
+        let found = hits(&env, "ledger  INVOICE").unwrap();
+        let seen: Vec<_> = found
+            .iter()
+            .map(|hit| (hit.id.as_str(), hit.count))
+            .collect();
+        assert_eq!(seen, [("together", 5), ("apart", 2)]);
+        // The row shows the message that holds the most of the words.
+        assert_eq!(
+            (found[0].role, found[0].text.as_str()),
+            (Some(Role::Claude), "an Invoice in the Ledger")
+        );
+        // The order of the words does not matter, and a word said twice is one word.
+        assert_eq!(
+            ids(&hits(&env, "invoice ledger Ledger").unwrap()),
+            ["together", "apart"]
+        );
+        // A word of one character is left out: the next word is still being typed.
+        assert_eq!(
+            ids(&hits(&env, "ledger i").unwrap()),
+            ids(&hits(&env, "ledger").unwrap())
+        );
+        assert_eq!(hits(&env, "ledger zebra").unwrap(), vec![]);
+        assert_eq!(hits(&env, "a b"), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_query_is_split_into_its_words() {
+        assert_eq!(
+            words("  the  Ledger\tTHE x table "),
+            ["the", "Ledger", "table"]
+        );
+        assert_eq!(words("a"), Vec::<&str>::new());
+        assert_eq!(words(""), Vec::<&str>::new());
+    }
+
+    #[test]
     fn the_title_claude_gave_the_conversation_is_read() {
         let dir = projects(
             "title",
@@ -866,6 +1012,16 @@ pub(crate) mod tests {
         // Nothing to mark: the text comes back as it was.
         assert_eq!(highlight("no match", "zzz", "<", ">"), "no match");
         assert_eq!(highlight("any text", "", "<", ">"), "any text");
+        // Several words: each is marked; where two start together, the longer one.
+        assert_eq!(
+            highlight(
+                "The ledger, then the ledgers",
+                "ledger THE ledgers",
+                "<",
+                ">"
+            ),
+            "<The> <ledger>, <the>n <the> <ledgers>"
+        );
     }
 
     #[test]
@@ -992,6 +1148,12 @@ pub(crate) mod tests {
         assert_eq!(
             preview(&env(&dir), "c1", "LEDGER"),
             "# 2 messages with \"LEDGER\", newest first\ntool    the ledger again\nyou     use the ledger\n"
+        );
+        // Several words: the messages that hold any of them, the ones with the most first.
+        assert_eq!(
+            preview(&env(&dir), "c1", "ledger use tool"),
+            "# 3 messages with \"ledger\" or \"use\" or \"tool\", the ones with the most words first\n\
+             you     use the ledger\ntool    the ledger again\ntool    noise from a tool\n"
         );
         // A term no message holds: said so, then the end of the conversation.
         assert!(preview(&env(&dir), "c1", "zebra").starts_with(

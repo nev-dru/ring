@@ -198,10 +198,10 @@ fn search_display(
 /// Why a list is empty, so the popup never shows a blank list with no reason.
 fn nothing(term: &str, when_empty: &str, when_no_match: &str) -> String {
     let term = one_line(term);
-    match term.chars().count() {
-        0 => when_empty.to_string(),
-        1 => "Type two or more characters".to_string(),
-        _ => format!("{when_no_match}: {term}"),
+    match (term.trim().is_empty(), search::words(&term).is_empty()) {
+        (true, _) => when_empty.to_string(),
+        (false, true) => "Type two or more characters".to_string(),
+        (false, false) => format!("{when_no_match}: {term}"),
     }
 }
 
@@ -749,18 +749,19 @@ mod tests {
         let (_, out, _) = ring(&env, &["rows", "search", "the", "LEDGER"], "");
         let shown: Vec<String> = out.lines().map(|line| plain(fields(line)[3])).collect();
         let folder = cut(&folder(&env), 18);
+        // Two words, each in one message of each conversation: 2.
         assert_eq!(
             shown,
             [
                 row(
                     "●",
-                    Some(1),
+                    Some(2),
                     "1m",
                     "use the ledger table",
                     "api › billing",
                     ""
                 ),
-                row("○", Some(1), "2d", "(untitled)", &folder, ""),
+                row("○", Some(2), "2d", "(untitled)", &folder, ""),
             ]
         );
         // The match itself is in the preview below the list, not repeated on the row.
@@ -951,7 +952,7 @@ mod tests {
                 "{out:?}"
             );
         }
-        // A match row: the label dim, the matched text marked.
+        // A match row: the label dim, each matched word marked.
         fake.panes(
             json!([{"pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1",
             "cwd": "/x"}]),
@@ -961,7 +962,7 @@ mod tests {
             fields(out.trim_end())[3],
             format!(
                 "{CYAN}web › main{RESET}  {DIM}on screen:{RESET} \
-                 error: {MARK}missing token{UNMARK}"
+                 error: {MARK}missing{UNMARK} {MARK}token{UNMARK}"
             )
         );
         for line in out.lines() {
@@ -1010,6 +1011,7 @@ mod tests {
             (&["rows", "search", "a"][..], "Type two or more characters"),
             (&["rows", "search", "zzzz"], "Nothing found for: zzzz"),
             (&["rows", "find", "a"], "Type two or more characters"),
+            (&["rows", "find", "a", "b"], "Type two or more characters"),
             (&["rows", "find", "zzzz"], "Nothing open matches: zzzz"),
         ] {
             let (code, out, _) = ring(&env, args, "");

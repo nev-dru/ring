@@ -1,6 +1,7 @@
-//! Find: rows for what is open in Ring right now. A term is looked for in names and folders,
-//! then group names and descriptions, then the conversation's card, then the text on screen;
-//! the first of those that matches decides what the row shows.
+//! Find: rows for what is open in Ring right now. Each word of a term is looked for in names
+//! and folders, then group names and descriptions, then the conversation's card, then the text
+//! on screen. A pane is a row when every word is somewhere in it, and the last of those places
+//! that was needed decides what the row shows.
 //!
 //! Rows are in herdr's own order (spaces, then tabs, then panes). The sidebar's grouped order
 //! is drawn inside the fork and is not available to the brain.
@@ -11,7 +12,7 @@ use crate::herdr::{Herdr, HerdrError, OpenPane};
 use crate::hook::load_card;
 use crate::ledger::{group_key, Ledger};
 use crate::paths::Paths;
-use crate::search::{parallel_map, snippet, SNIPPET};
+use crate::search::{parallel_map, snippet, words, SNIPPET};
 use crate::transcript::one_line;
 
 /// What one piece of a row is, so the popup can colour it.
@@ -55,8 +56,8 @@ fn joined(parts: &[(Part, String)]) -> String {
 /// How many lines of a pane's screen are searched.
 pub const SCREEN_LINES: u32 = 300;
 
-/// Every open pane when `term` is empty, else the panes where `term` matches. A term of one
-/// character finds nothing.
+/// Every open pane when `term` is empty, else the panes that hold every word of `term`. A term
+/// with no word of two characters or more finds nothing.
 pub fn found(
     herdr: &Herdr,
     paths: &Paths,
@@ -64,7 +65,8 @@ pub fn found(
     term: &str,
 ) -> Result<Vec<Found>, HerdrError> {
     let term = term.trim();
-    if term.chars().count() == 1 {
+    let lower: Vec<String> = words(term).iter().map(|word| word.to_lowercase()).collect();
+    if lower.is_empty() && !term.is_empty() {
         return Ok(Vec::new());
     }
     let panes = herdr.open_panes()?;
@@ -73,7 +75,7 @@ pub fn found(
         home,
         ledger: read_ledger(&paths.ledger),
         term,
-        lower: term.to_lowercase(),
+        words: lower,
     };
     if term.is_empty() {
         return Ok(panes
@@ -81,21 +83,25 @@ pub fn found(
             .map(|pane| row(pane, look.names(pane)))
             .collect());
     }
-    // The screen is read only for the panes that nothing cheaper matched.
-    let cheap: Vec<Option<Vec<(Part, String)>>> =
-        panes.iter().map(|pane| look.without_screen(pane)).collect();
-    let unmatched: Vec<&OpenPane> = panes
+    // The screen is read only for the panes with a word that nothing cheaper held.
+    let cheap: Vec<Cheap> = panes.iter().map(|pane| look.without_screen(pane)).collect();
+    let unmatched: Vec<(&OpenPane, &Cheap)> = panes
         .iter()
         .zip(&cheap)
-        .filter(|(_, matched)| matched.is_none())
-        .map(|(pane, _)| pane)
+        .filter(|(_, cheap)| !cheap.left.is_empty())
         .collect();
-    let mut screens = parallel_map(&unmatched, |pane| look.on_screen(herdr, pane)).into_iter();
+    let mut screens = parallel_map(&unmatched, |(pane, cheap)| {
+        look.on_screen(herdr, pane, &cheap.left)
+    })
+    .into_iter();
     Ok(panes
         .iter()
-        .zip(cheap)
-        .filter_map(|(pane, matched)| {
-            let shown = matched.or_else(|| screens.next().flatten())?;
+        .zip(&cheap)
+        .filter_map(|(pane, cheap)| {
+            let shown = match cheap.left.is_empty() {
+                true => cheap.shown.clone(),
+                false => screens.next().flatten()?,
+            };
             Some(row(pane, shown))
         })
         .collect())
@@ -125,12 +131,29 @@ struct Look<'a> {
     home: &'a Path,
     ledger: Option<Ledger>,
     term: &'a str,
-    lower: String,
+    /// The term's words, lowercase.
+    words: Vec<String>,
+}
+
+/// Some of the wanted words, and the row for the place that holds them.
+type Held = (Vec<usize>, Vec<(Part, String)>);
+
+/// What a pane's names, group and card gave: what the row shows so far, and the words (as
+/// places in `Look::words`) that none of them holds.
+struct Cheap {
+    shown: Vec<(Part, String)>,
+    left: Vec<usize>,
 }
 
 impl Look<'_> {
-    fn holds(&self, text: &str) -> bool {
-        text.to_lowercase().contains(&self.lower)
+    /// Those of the words `wanted` that `text` holds.
+    fn held(&self, text: &str, wanted: &[usize]) -> Vec<usize> {
+        let lower = text.to_lowercase();
+        wanted
+            .iter()
+            .copied()
+            .filter(|word| lower.contains(&self.words[*word]))
+            .collect()
     }
 
     /// The pane's group: its conversation's, else its space's. The name and the description.
@@ -181,47 +204,93 @@ impl Look<'_> {
         .collect()
     }
 
-    /// The first of names, group and card that holds the term.
-    fn without_screen(&self, pane: &OpenPane) -> Option<Vec<(Part, String)>> {
-        let names = [&pane.space, &pane.tab, &pane.title, &pane.cwd];
-        if names.iter().any(|name| self.holds(name)) {
-            return Some(self.names(pane));
+    /// Each word is looked for in the names, then the group, then the card. The row shows the
+    /// last of those that held a word the ones before it did not.
+    fn without_screen(&self, pane: &OpenPane) -> Cheap {
+        let every: Vec<usize> = (0..self.words.len()).collect();
+        // One word never spans two lines, so the names can be looked through as one text.
+        let names = [&*pane.space, &*pane.tab, &*pane.title, &*pane.cwd].join("\n");
+        let mut cheap = Cheap {
+            left: without(&every, &self.held(&names, &every)),
+            shown: self.names(pane),
+        };
+        for place in [Self::in_group, Self::in_card] {
+            if cheap.left.is_empty() {
+                break;
+            }
+            if let Some((held, shown)) = place(self, pane, &cheap.left) {
+                cheap.left = without(&cheap.left, &held);
+                cheap.shown = shown;
+            }
         }
-        self.in_group(pane).or_else(|| self.in_card(pane))
+        cheap
     }
 
-    fn in_group(&self, pane: &OpenPane) -> Option<Vec<(Part, String)>> {
+    /// Those of `wanted` that the group's name or description holds, and the group's row.
+    fn in_group(&self, pane: &OpenPane, wanted: &[usize]) -> Option<Held> {
         let (name, note) = self.group(pane)?;
         let described = match &note {
             Some(note) => format!("{name} — {note}"),
             None => name.clone(),
         };
-        (self.holds(&name) || note.is_some_and(|note| self.holds(&note)))
-            .then(|| labelled("group:", one_line(&described)))
+        let held = self.held(&format!("{name}\n{}", note.unwrap_or_default()), wanted);
+        (!held.is_empty()).then(|| (held, labelled("group:", one_line(&described))))
     }
 
-    fn in_card(&self, pane: &OpenPane) -> Option<Vec<(Part, String)>> {
+    /// Those of `wanted` that the card holds, and the card's line that holds the most of them:
+    /// the first such line.
+    fn in_card(&self, pane: &OpenPane, wanted: &[usize]) -> Option<Held> {
         let card = load_card(self.paths, pane.conversation.as_deref()?)?.card;
-        [
+        let fields = [
             ("Task:", card.task),
             ("Result:", card.result),
             ("State:", card.state),
             ("You:", card.you),
-        ]
-        .into_iter()
-        .find_map(|(field, value)| {
-            let value = value.filter(|value| self.holds(value))?;
-            Some(labelled(field, snippet(&value, self.term, SNIPPET)))
-        })
+        ];
+        let (mut every, mut best) = (Vec::new(), None::<(usize, &str, &str)>);
+        for (field, value) in &fields {
+            let Some(value) = value.as_deref() else {
+                continue;
+            };
+            let held = self.held(value, wanted);
+            if best.is_none_or(|(most, _, _)| held.len() > most) && !held.is_empty() {
+                best = Some((held.len(), field, value));
+            }
+            every.extend(held);
+        }
+        let (_, field, value) = best?;
+        Some((every, labelled(field, snippet(value, self.term, SNIPPET))))
     }
 
-    /// The last line on the pane's screen that holds the term. A screen that cannot be read
-    /// holds nothing.
-    fn on_screen(&self, herdr: &Herdr, pane: &OpenPane) -> Option<Vec<(Part, String)>> {
+    /// The line on the pane's screen that holds the most of the words `wanted`: the last such
+    /// line. `None` unless every one of them is somewhere on the screen. A screen that cannot
+    /// be read holds nothing.
+    fn on_screen(
+        &self,
+        herdr: &Herdr,
+        pane: &OpenPane,
+        wanted: &[usize],
+    ) -> Option<Vec<(Part, String)>> {
         let screen = herdr.screen(&pane.pane_id, SCREEN_LINES).ok()?;
-        let line = screen.lines().rev().find(|line| self.holds(line))?;
+        let (mut left, mut best) = (wanted.to_vec(), None::<(usize, &str)>);
+        for line in screen.lines() {
+            let held = self.held(line, wanted);
+            if !held.is_empty() && best.is_none_or(|(most, _)| held.len() >= most) {
+                best = Some((held.len(), line));
+            }
+            left = without(&left, &held);
+        }
+        let (_, line) = best.filter(|_| left.is_empty())?;
         Some(labelled("on screen:", snippet(line, self.term, SNIPPET)))
     }
+}
+
+/// `all` without `gone`.
+fn without(all: &[usize], gone: &[usize]) -> Vec<usize> {
+    all.iter()
+        .copied()
+        .filter(|word| !gone.contains(word))
+        .collect()
 }
 
 /// What matched, then the text that matched.
@@ -413,6 +482,45 @@ pub(crate) mod tests {
             rows[0].display
         );
         assert!(!read_panes(&open).contains(&"w1:p1".to_string()));
+    }
+
+    #[test]
+    fn several_words_may_be_in_different_places() {
+        let open = open("find-words");
+        // `web` is the space's name and `token` is on that pane's screen.
+        let rows = find(&open, "token  WEB");
+        assert_eq!(panes(&rows), ["w2:p1"]);
+        assert_eq!(
+            rows[0].display,
+            "web › main  on screen: error: missing token"
+        );
+        // `acme` is the group and `approve` is in the card; the card was needed last.
+        let rows = find(&open, "acme approve");
+        assert_eq!(panes(&rows), ["w1:p1"]);
+        assert!(
+            rows[0]
+                .display
+                .ends_with("You: Approve the migration before it runs"),
+            "{}",
+            rows[0].display
+        );
+        // Every word must be somewhere in the pane.
+        assert_eq!(find(&open, "web zebra"), vec![]);
+        assert_eq!(find(&open, "acme token"), vec![]);
+        // The line on screen that holds the most of the words is shown.
+        assert!(find(&open, "make error token")[0]
+            .display
+            .ends_with("on screen: error: missing token"));
+        // A word of one character is left out: the next word is still being typed.
+        assert_eq!(panes(&find(&open, "billing x")), ["w1:p1"]);
+    }
+
+    #[test]
+    fn words_in_the_names_need_no_screen() {
+        let open = open("find-inname");
+        // Both words are in the names of `w1:p1`, so its screen is not read.
+        assert_eq!(panes(&find(&open, "api billing")), ["w1:p1"]);
+        assert_eq!(read_panes(&open), ["w1:p2", "w2:p1"]);
     }
 
     #[test]

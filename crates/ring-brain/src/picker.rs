@@ -19,8 +19,8 @@ pub enum PickError {
 }
 
 /// The lines under the box: what this popup looks through, then the icons and the keys.
-pub(crate) const SEARCH_HEADER: &str = "SEARCH  every Claude conversation on this machine, open or closed, by the words in it\n● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
-pub(crate) const FIND_HEADER: &str = "FIND  only what is open in Ring now, by space, tab, group, folder or text on screen\nEnter: jump   Esc: close";
+pub(crate) const SEARCH_HEADER: &str = "SEARCH  every Claude conversation on this machine, open or closed, by the words in it; several words: each must be there\n● in Ring  ◐ open elsewhere  ○ closed    Enter: jump or resume   Esc: close";
+pub(crate) const FIND_HEADER: &str = "FIND  only what is open in Ring now, by space, tab, group, folder or text on screen; several words: each must be there\nEnter: jump   Esc: close";
 
 /// `path` as one word of a shell line.
 pub(crate) fn shell_quote(path: &Path) -> String {
