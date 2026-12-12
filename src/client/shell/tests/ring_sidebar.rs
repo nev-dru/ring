@@ -471,7 +471,14 @@ fn in_a_group_the_marker_takes_the_guide_column_so_rows_line_up_with_the_header(
     let frame = state.compose(106, 30).expect("frame");
     let rows = agent_rows_text(&state, &frame);
     // No extra indent for the marker: a marked row starts where an unmarked one does.
-    assert_eq!(rows, [" ▾ ○ alpha  3", " ▶ one", " │ two", " › three"]);
+    // The header runs on as a line to the panel's edge, which sets it apart from the rows.
+    let (header, rule) = rows[0].split_at(rows[0].find('─').expect("a rule"));
+    assert_eq!(header, " ▾ ○ alpha  3 ");
+    assert!(
+        rule.chars().count() >= 5 && rule.chars().all(|c| c == '─'),
+        "{rule:?}"
+    );
+    assert_eq!(rows[1..], [" ▶ one", " │ two", " › three"]);
 }
 
 #[test]

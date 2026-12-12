@@ -978,6 +978,19 @@ pub(in crate::client::shell) fn render_ring_group_header(
         .fg(palette.overlay0)
         .add_modifier(Modifier::BOLD);
     put_text(buffer, rect.x, rect.y, rect.width, &head, quiet);
+    // A line from the count to the panel's edge sets a header apart from the rows under it.
+    let rule_x = rect.x.saturating_add(display_width(&head));
+    if rule_x.saturating_add(1) < rect.right() {
+        let width = rect.right() - rule_x - 1;
+        put_text(
+            buffer,
+            rule_x,
+            rect.y,
+            width,
+            &"─".repeat(width as usize),
+            Style::default().fg(palette.surface_dim),
+        );
+    }
     let icon_x = rect.x.saturating_add(display_width(&lead));
     if icon_x < rect.right() {
         put_text(
