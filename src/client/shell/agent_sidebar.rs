@@ -230,10 +230,33 @@ pub(super) fn render_agent_panel(
                     buffer.set_style(rect, Style::default().bg(config.palette.active_row_bg));
                 }
                 super::render::sidebar::render_ring_guide(buffer, rect, content, &config.palette);
-                render_ring_agent_row(buffer, content, row, gutter, config);
+                if content.x == rect.x {
+                    render_ring_agent_row(buffer, content, row, gutter, config);
+                } else {
+                    // In a group the marker takes the guide line's place on the row's first
+                    // line, so the row keeps the indent of the rows around it.
+                    if let Some((symbol, style)) = ring_marker(row, &config.palette) {
+                        put_text(buffer, rect.x.saturating_add(1), rect.y, 1, symbol, style);
+                    }
+                    render_agent_row(buffer, content, row, config);
+                }
             }
         },
     );
+}
+
+/// The marker for a row's place in the queue: current, next or the one before.
+fn ring_marker(row: &AgentRow, palette: &Palette) -> Option<(&'static str, Style)> {
+    match row.mark? {
+        ring_groups::Mark::Current => Some(("▶", Style::default().fg(palette.accent))),
+        ring_groups::Mark::Next => Some(("›", Style::default().fg(palette.yellow))),
+        ring_groups::Mark::Previous => Some((
+            "↩",
+            Style::default()
+                .fg(palette.overlay0)
+                .add_modifier(Modifier::DIM),
+        )),
+    }
 }
 
 /// An agent row with Ring's two-cell marker gutter in front when `gutter` is on.
@@ -256,18 +279,7 @@ fn render_ring_agent_row(
             Style::default().bg(palette.active_row_bg),
         );
     }
-    let marker = match row.mark {
-        Some(ring_groups::Mark::Current) => Some(("▶", Style::default().fg(palette.accent))),
-        Some(ring_groups::Mark::Next) => Some(("›", Style::default().fg(palette.yellow))),
-        Some(ring_groups::Mark::Previous) => Some((
-            "↩",
-            Style::default()
-                .fg(palette.overlay0)
-                .add_modifier(Modifier::DIM),
-        )),
-        None => None,
-    };
-    if let Some((symbol, style)) = marker {
+    if let Some((symbol, style)) = ring_marker(row, palette) {
         put_text(buffer, rect.x, rect.y, 1, symbol, style);
     }
     render_agent_row(

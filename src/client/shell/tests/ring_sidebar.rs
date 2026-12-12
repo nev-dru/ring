@@ -438,6 +438,43 @@ fn agents_without_ring_tokens_have_no_gutter_headers_or_waiting_count() {
 }
 
 #[test]
+fn in_a_group_the_marker_takes_the_guide_column_so_rows_line_up_with_the_header() {
+    let mut state = agent_shell(
+        Spaces,
+        vec![
+            agent(
+                "p1",
+                "one",
+                &[("ring_group", "alpha"), ("ring_mark", "cur")],
+                AgentStatus::Idle,
+                1,
+                true,
+            ),
+            agent(
+                "p2",
+                "two",
+                &[("ring_group", "alpha")],
+                AgentStatus::Idle,
+                2,
+                false,
+            ),
+            agent(
+                "p3",
+                "three",
+                &[("ring_group", "alpha"), ("ring_mark", "next")],
+                AgentStatus::Idle,
+                3,
+                false,
+            ),
+        ],
+    );
+    let frame = state.compose(106, 30).expect("frame");
+    let rows = agent_rows_text(&state, &frame);
+    // No extra indent for the marker: a marked row starts where an unmarked one does.
+    assert_eq!(rows, [" ▾ ○ alpha  3", " ▶ one", " │ two", " › three"]);
+}
+
+#[test]
 fn agent_gutter_shows_current_next_previous_markers() {
     let mut state = agent_shell(
         Spaces,
