@@ -57,7 +57,8 @@ pub(super) fn render_expanded(
         buffer,
         area,
         agent_view_label,
-        0, // Ring's waiting count is a single-machine feature.
+        0,    // Ring's waiting count is a single-machine feature.
+        None, // So are its groups.
         config,
         hits,
     ) {

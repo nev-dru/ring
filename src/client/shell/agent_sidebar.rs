@@ -156,18 +156,19 @@ pub(super) fn render_agent_panel(
         .iter()
         .filter(|agent| ring_groups::token(&agent.tokens, ring_groups::TOKEN_WAIT).is_some())
         .count();
+    let (layout, agents) = ring_agent_layout(snapshot, config.agent_panel_sort, collapsed);
     if !render_agent_panel_header(
         buffer,
         area,
         snapshot.agent_view_label.as_deref(),
         waiting,
+        layout.groups_shown,
         config,
         hits,
     ) {
         return;
     }
 
-    let (layout, agents) = ring_agent_layout(snapshot, config.agent_panel_sort, collapsed);
     // The marker gutter appears for every row as soon as any agent carries a mark.
     let gutter = agents
         .iter()
@@ -295,6 +296,7 @@ pub(super) fn render_agent_panel_header(
     area: Rect,
     agent_view_label: Option<&str>,
     ring_waiting: usize,
+    groups_shown: Option<bool>,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> bool {
@@ -338,6 +340,29 @@ pub(super) fn render_agent_panel_header(
     } else {
         Rect::default()
     };
+    // With Ring groups in the panel, a second label says whether they are shown. A click on it
+    // swaps between the groups and one list of every agent.
+    let mut labels_x = sort_rect.x;
+    hits.agent_groups_toggle = Rect::default();
+    if let Some(shown) = groups_shown {
+        let label = if shown { "groups" } else { "flat" };
+        let width = display_width(label) as u16;
+        let x = sort_rect.x.saturating_sub(width + 1);
+        if x > area.x + display_width(" agents") as u16 {
+            put_text(
+                buffer,
+                x,
+                sort_rect.y,
+                width,
+                label,
+                Style::default().fg(config.palette.overlay0),
+            );
+            if config.mouse_capture {
+                hits.agent_groups_toggle = Rect::new(x, sort_rect.y, width, 1);
+            }
+            labels_x = x;
+        }
+    }
     if ring_waiting > 0 {
         // Ring's waiting count sits to the left of the sort label and is not part of its click
         // area, so the label still says how the list is sorted or filtered. A narrow sidebar
@@ -345,7 +370,7 @@ pub(super) fn render_agent_panel_header(
         let title_end = area.x + display_width(" agents") as u16 + 1;
         for text in [format!("{ring_waiting} waiting"), ring_waiting.to_string()] {
             let width = display_width(&text) as u16;
-            let x = sort_rect.x.saturating_sub(width + 1);
+            let x = labels_x.saturating_sub(width + 1);
             if x >= title_end {
                 put_text(
                     buffer,

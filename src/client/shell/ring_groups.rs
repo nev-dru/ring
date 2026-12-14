@@ -82,6 +82,9 @@ pub(super) struct Section {
 pub(super) struct Layout {
     /// False when no member is in a named group; the panel then looks exactly like stock herdr.
     pub show_headers: bool,
+    /// Whether the panel has named groups, and whether they are shown: `None` when there are
+    /// none, `Some(false)` when the agents panel hides them to show one list.
+    pub groups_shown: Option<bool>,
     pub sections: Vec<Section>,
 }
 
@@ -155,7 +158,12 @@ fn more_urgent(a: AgentStatus, b: AgentStatus) -> AgentStatus {
     }
 }
 
-/// Arrange members into sections: named groups by name, then the ungrouped rest.
+/// In the collapsed set when the agents panel hides its groups and shows one list. It is not a
+/// group's key, so folding or unfolding every group leaves it alone.
+pub(super) const AGENTS_FLAT_KEY: &str = "ring-flat:agents";
+
+/// Arrange members into sections: named groups by name, then the ungrouped rest. The agents
+/// panel with its groups hidden gets one section with every member, in the order given.
 pub(super) fn layout(panel: Panel, members: &[Member<'_>], collapsed: &HashSet<String>) -> Layout {
     let mut sections = BTreeMap::<GroupId, Section>::new();
     for (index, member) in members.iter().enumerate() {
@@ -177,7 +185,26 @@ pub(super) fn layout(panel: Panel, members: &[Member<'_>], collapsed: &HashSet<S
         }
     }
 
-    let show_headers = sections.keys().any(|id| matches!(id, GroupId::Named(_)));
+    let named = sections.keys().any(|id| matches!(id, GroupId::Named(_)));
+    let flat = named && panel == Panel::Agents && collapsed.contains(AGENTS_FLAT_KEY);
+    if flat {
+        let urgent = members.iter().fold(AgentStatus::Unknown, |urgent, member| {
+            more_urgent(urgent, member.status)
+        });
+        sections = BTreeMap::from([(
+            GroupId::Ungrouped,
+            Section {
+                id: GroupId::Ungrouped,
+                label: UNGROUPED_DISPLAY.to_string(),
+                note: None,
+                members: (0..members.len()).collect(),
+                visible: Vec::new(),
+                collapsed: false,
+                urgent,
+            },
+        )]);
+    }
+    let show_headers = named && !flat;
     let mut sections: Vec<Section> = sections.into_values().collect();
     for section in &mut sections {
         section.collapsed = show_headers && collapsed.contains(&collapse_key(panel, &section.id));
@@ -205,6 +232,7 @@ pub(super) fn layout(panel: Panel, members: &[Member<'_>], collapsed: &HashSet<S
     }
     Layout {
         show_headers,
+        groups_shown: named.then_some(!flat),
         sections,
     }
 }

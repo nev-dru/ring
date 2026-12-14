@@ -438,6 +438,49 @@ fn agents_without_ring_tokens_have_no_gutter_headers_or_waiting_count() {
 }
 
 #[test]
+fn a_click_hides_the_agent_groups_and_a_second_click_brings_them_back() {
+    let click = |state: &mut ClientShellState, rect: Rect| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    };
+    let mut state = agent_shell(Spaces, grouped_agents());
+    state.collapsed_groups.insert("ring-agents:beta".into());
+    let frame = state.compose(106, 40).expect("frame");
+    let grouped = agent_rows_text(&state, &frame);
+    assert!(agent_header_text(&state, &frame).contains(" groups "));
+    assert!(grouped.iter().any(|row| row.contains('▾')), "{grouped:?}");
+    let toggle = state.hits.agent_groups_toggle;
+    assert_eq!(toggle.width, "groups".len() as u16);
+
+    // One click: every agent in one list, in the panel's order, with no headers or guide.
+    click(&mut state, toggle);
+    let frame = state.compose(106, 40).expect("frame");
+    let flat = agent_rows_text(&state, &frame);
+    assert_eq!(flat, [" a-one", " a-two", " b-one", " free"]);
+    assert!(agent_header_text(&state, &frame).contains(" flat "));
+    assert!(state.hits.ring_headers.is_empty());
+
+    // A second click: the same groups again, the collapsed one still collapsed.
+    let toggle = state.hits.agent_groups_toggle;
+    click(&mut state, toggle);
+    let frame = state.compose(106, 40).expect("frame");
+    assert_eq!(agent_rows_text(&state, &frame), grouped);
+
+    // With no groups there is nothing to hide, and no label.
+    let mut state = agent_shell(
+        Spaces,
+        vec![agent("u1", "free", &[], AgentStatus::Idle, 1, true)],
+    );
+    let frame = state.compose(106, 40).expect("frame");
+    assert_eq!(state.hits.agent_groups_toggle, Rect::default());
+    assert!(!agent_header_text(&state, &frame).contains("groups"));
+}
+
+#[test]
 fn in_a_group_the_marker_takes_the_guide_column_so_rows_line_up_with_the_header() {
     let mut state = agent_shell(
         Spaces,
