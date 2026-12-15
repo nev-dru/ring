@@ -990,6 +990,12 @@ impl ClientShellState {
                 }
                 None
             }
+            ClientRenameTarget::RingTags { row, shown } => {
+                // An empty box takes the row's tags away.
+                let tags = ring_tags::typed(trimmed, &shown);
+                self.push_endpoint_method(ring_tags::request(&row, &tags), outcome);
+                None
+            }
             ClientRenameTarget::NewTab {
                 workspace_id,
                 default_name,

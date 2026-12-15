@@ -329,6 +329,11 @@ pub(super) enum ClientRenameTarget {
         members: Vec<super::ring_groups::Target>,
         creating: bool,
     },
+    /// Ring: the tags editor for one row. `shown` is what the row had, colours and all.
+    RingTags {
+        row: super::ring_groups::Target,
+        shown: Vec<super::ring_tags::Tag>,
+    },
     NewTab {
         workspace_id: String,
         default_name: String,
@@ -557,6 +562,12 @@ pub(super) enum ClientContextMenuAction {
     RingNewGroup,
     RingUngroup,
     RingEditGroup,
+    /// Ring: open the box that edits the row's tags.
+    RingEditTags,
+    /// Ring: open the colours for the tag at this index of the row's tags.
+    RingTagColour(usize),
+    /// Ring: give the tag being coloured this colour.
+    RingPickColour(u8),
 }
 
 #[derive(Debug)]
@@ -584,6 +595,8 @@ pub(super) enum ClientContextMenuTarget {
     Agent,
     /// Ring: a group header.
     RingHeader,
+    /// Ring: the colours to pick from for one of a row's tags.
+    RingTagColours,
 }
 
 #[derive(Debug)]
@@ -607,6 +620,10 @@ pub(super) struct RingMenu {
     /// The group the row is in, or the header's group.
     pub(super) current: super::ring_groups::GroupId,
     pub(super) groups: Vec<RingGroupInfo>,
+    /// The row's tags.
+    pub(super) tags: Vec<super::ring_tags::Tag>,
+    /// The index of the tag whose colour is being picked, in the colours menu.
+    pub(super) picking: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +637,8 @@ pub(super) struct RingGroupInfo {
 pub(super) struct ClientContextMenuItem {
     pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
+    /// Ring: the tag colour this item offers; its `■` is drawn in it.
+    pub(super) swatch: Option<u8>,
 }
 
 #[derive(Debug)]

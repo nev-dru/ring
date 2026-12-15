@@ -345,6 +345,7 @@ pub(crate) mod tests {
                 label: "api".into(),
                 group: Some("Acme".into()),
                 note: None,
+                ..SpaceEntry::default()
             },
         );
         ledger.groups.insert(

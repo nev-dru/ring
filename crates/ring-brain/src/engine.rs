@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::ledger::{group_key, normalize_name, normalize_note, Conversation, GroupEntry, Ledger};
 use crate::model::{AgentObs, Lane, Observation, Status};
+use crate::tags::{self, TOKEN_TAGS};
 
 pub const TOKEN_MARK: &str = "ring_mark";
 pub const TOKEN_WAIT: &str = "ring_wait";
@@ -113,6 +114,9 @@ pub fn step(ledger: &mut Ledger, obs: &Observation, clock: Clock) -> StepOutput 
 
     // Group changes and queue changes for one row travel in one command.
     let mut changes = reconcile_groups(ledger, obs, &keys);
+    for (target, row) in reconcile_tags(ledger, obs, &keys) {
+        changes.entry(target).or_default().extend(row);
+    }
     for (index, (agent, key)) in obs.agents.iter().zip(&keys).enumerate() {
         let mut wanted = wanted_tokens(ledger, agent, key, next == Some(index));
         wanted.insert(TOKEN_DIR, folder_line(agent));
@@ -223,6 +227,7 @@ fn reconcile_groups(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> 
         if space.first_seen && !entry.label.is_empty() && entry.label != space.label {
             entry.group = None;
             entry.note = None;
+            entry.tags = None;
         }
         entry.label = space.label.clone();
         let member = Membership {
@@ -254,6 +259,120 @@ fn reconcile_groups(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> 
         .map(group_key)
         .collect();
     groups.retain(|key, _| used.contains(key));
+    changes
+}
+
+/// Keep tags in step between the sidebar and the ledger, as groups are.
+///
+/// A row's token that differs from what the row last showed is an edit: its names are the
+/// row's tags now, and a colour in it that the row did not show before was picked by the user
+/// and becomes that tag's colour everywhere. A row seen for the first time is different, for
+/// herdr forgets tokens when it restarts: no token there means "put the tags back", and a
+/// colour there is never a pick.
+fn reconcile_tags(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> Changes {
+    let Ledger {
+        conversations,
+        spaces,
+        tag_colours,
+        ..
+    } = ledger;
+    // The tags some row carries now, open or not. Only their colours count as taken: a tag
+    // typed once and dropped keeps its colour for when it returns, but does not hold it.
+    let mut carried: Vec<String> = spaces
+        .values()
+        .filter_map(|entry| entry.tags.as_deref())
+        .chain(
+            conversations
+                .values()
+                .filter_map(|entry| entry.tags.as_deref()),
+        )
+        .flat_map(tags::parse)
+        .map(|(name, _)| tags::key(&name))
+        .collect();
+    // Each row: where its change goes, what it shows, whether it is new, what it last showed.
+    let mut rows: Vec<(Target, Option<&String>, bool, &mut Option<String>)> = Vec::new();
+    for (id, entry) in spaces.iter_mut() {
+        if let Some(space) = obs.spaces.iter().find(|space| &space.workspace_id == id) {
+            let shown = space.tokens.get(TOKEN_TAGS);
+            rows.push((
+                Target::Space(id.clone()),
+                shown,
+                space.first_seen,
+                &mut entry.tags,
+            ));
+        }
+    }
+    for (key, entry) in conversations.iter_mut() {
+        let seen = obs.agents.iter().zip(keys).find(|(_, other)| *other == key);
+        if let Some((agent, _)) = seen {
+            let shown = agent.tokens.get(TOKEN_TAGS);
+            let target = Target::Pane(agent.pane_id.clone());
+            rows.push((target, shown, agent.first_seen, &mut entry.tags));
+        }
+    }
+
+    // First learn every pick, so that one step brings every row with the tag into line.
+    for (_, shown, fresh, recorded) in &rows {
+        let (Some(shown), false) = (shown, *fresh) else {
+            continue;
+        };
+        if Some(*shown) == recorded.as_ref() {
+            continue;
+        }
+        let before = tags::parse(recorded.as_deref().unwrap_or(""));
+        for (name, colour) in tags::parse(shown) {
+            let Some(colour) = colour else { continue };
+            let key = tags::key(&name);
+            let shown_before = before
+                .iter()
+                .any(|(other, was)| tags::key(other) == key && *was == Some(colour));
+            if !shown_before {
+                tag_colours.insert(key, colour);
+            }
+        }
+    }
+
+    // What each row's tags are now, then a colour for every tag that has none.
+    let named: Vec<Vec<String>> = rows
+        .iter()
+        .map(|(_, shown, fresh, recorded)| {
+            match (shown, recorded.as_ref()) {
+                // Tokens lost in a herdr restart: put the tags back.
+                (None, Some(recorded)) if *fresh => tags::parse(recorded),
+                (None, _) => Vec::new(),
+                (Some(shown), _) => tags::parse(shown),
+            }
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+        })
+        .collect();
+    carried.extend(named.iter().flatten().map(|name| tags::key(name)));
+    let mut taken: BTreeMap<String, u8> = tag_colours
+        .iter()
+        .filter(|(key, _)| carried.contains(key))
+        .map(|(key, colour)| (key.clone(), *colour))
+        .collect();
+    for name in named.iter().flatten() {
+        let key = tags::key(name);
+        if !tag_colours.contains_key(&key) {
+            let colour = tags::next_colour(&taken);
+            tag_colours.insert(key.clone(), colour);
+            taken.insert(key, colour);
+        }
+    }
+
+    let mut changes = Changes::new();
+    for ((target, shown, _, recorded), names) in rows.into_iter().zip(named) {
+        let wanted = (!names.is_empty()).then(|| tags::write(&names, tag_colours));
+        if shown != wanted.as_ref() {
+            changes.insert(
+                target,
+                BTreeMap::from([(TOKEN_TAGS.to_string(), wanted.clone())]),
+            );
+        }
+        *recorded = wanted;
+    }
     changes
 }
 
@@ -358,7 +477,7 @@ fn track_status(
     let was_working = entry.last_status == Some(Status::Working);
     match agent.status {
         Status::Unknown => return,
-        // Running again: it has been answered. Only its group membership is kept, and when this
+        // Running again: it has been answered. Only its group and its tags are kept, and when this
         // run began. A run is dated by its first working step, not its last: herdr can go on
         // calling an agent working for a moment after the turn ended and its card was saved.
         Status::Working => {
@@ -369,6 +488,7 @@ fn track_status(
             *entry = Conversation {
                 group: entry.group.take(),
                 note: entry.note.take(),
+                tags: entry.tags.take(),
                 working_since,
                 visited_at: entry.visited_at,
                 present: entry.present,
@@ -1339,6 +1459,7 @@ mod tests {
                 label: "api".into(),
                 group: Some("billing".into()),
                 note: Some("Q4".into()),
+                ..SpaceEntry::default()
             },
         );
         ledger.groups.insert(
@@ -1383,6 +1504,147 @@ mod tests {
         assert_eq!(space_token(&o, "w1", TOKEN_GROUP), Some("billing"));
         assert_eq!(space_token(&o, "w1", TOKEN_NOTE), Some("Q4"));
         assert_eq!(ledger.groups, billing_ledger().groups);
+    }
+
+    /// Conversation `c` and space `w1` (label `api`), each with the tags token given.
+    fn tagged(first_seen: bool, agent_tags: Option<&str>, space_tags: Option<&str>) -> Observation {
+        let mut o = bare(first_seen, "api");
+        if let Some(tags) = agent_tags {
+            o.agents[0].tokens.insert(TOKEN_TAGS.into(), tags.into());
+        }
+        if let Some(tags) = space_tags {
+            o.spaces[0].tokens.insert(TOKEN_TAGS.into(), tags.into());
+        }
+        o
+    }
+
+    #[test]
+    fn typed_tags_get_colours_and_one_tag_has_one_colour_on_every_row() {
+        let mut ledger = Ledger::default();
+        let mut o = tagged(false, Some(" urgent, api "), Some("API,later"));
+        run(&mut ledger, &mut o, at(1));
+        // Spaces are read first. Each new tag takes the colour least like the ones in use.
+        let taken = |tags: &[(&str, u8)]| -> BTreeMap<String, u8> {
+            tags.iter()
+                .map(|(name, colour)| (name.to_string(), *colour))
+                .collect()
+        };
+        let later = tags::next_colour(&taken(&[("api", 0)]));
+        let urgent = tags::next_colour(&taken(&[("api", 0), ("later", later)]));
+        assert!(later != 0 && urgent != 0 && urgent != later);
+        let space = format!("API#0,later#{later}");
+        let agent = format!("urgent#{urgent},api#0");
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some(space.as_str()));
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some(agent.as_str()));
+        assert_eq!(ledger.spaces["w1"].tags, Some(space));
+        assert_eq!(ledger.conversations["c"].tags, Some(agent));
+        assert_eq!(
+            ledger.tag_colours,
+            taken(&[("api", 0), ("later", later), ("urgent", urgent)])
+        );
+        // Nothing more to say on the next look.
+        let again = step(&mut ledger, &o, at(2));
+        assert!(again
+            .commands
+            .iter()
+            .all(|c| !c.tokens.contains_key(TOKEN_TAGS)));
+    }
+
+    /// A ledger that remembers `c` and `w1` tagged `api`, in colour 1.
+    fn tagged_ledger() -> Ledger {
+        let mut ledger = Ledger::default();
+        ledger.conversations.entry("c".into()).or_default().tags = Some("api#1".into());
+        let space = ledger.spaces.entry("w1".into()).or_default();
+        space.label = "api".into();
+        space.tags = Some("api#1".into());
+        ledger.tag_colours.insert("api".into(), 1);
+        ledger
+    }
+
+    #[test]
+    fn a_new_tag_takes_a_colour_no_tag_in_use_has_and_an_old_tag_takes_its_own_again() {
+        let mut ledger = tagged_ledger();
+        // Tags typed once and no longer on any row: they hold colours 0, 2 and 3.
+        for (name, colour) in [("typo", 0), ("old", 2), ("gone", 3)] {
+            ledger.tag_colours.insert(name.into(), colour);
+        }
+        let mut o = tagged(false, Some("api#1,fresh,Old"), Some("api#1"));
+        run(&mut ledger, &mut o, at(1));
+        // `old` comes back in its own colour. `fresh` is chosen against the two colours in use,
+        // 1 and 2: the colours of the forgotten tags are free to take.
+        let in_use = BTreeMap::from([("api".to_string(), 1), ("old".to_string(), 2)]);
+        let fresh = tags::next_colour(&in_use);
+        assert_eq!(
+            fresh, 3,
+            "the colour a forgotten tag has is not kept from a new one"
+        );
+        let wanted = format!("api#1,fresh#{fresh},Old#2");
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some(wanted.as_str()));
+        assert_eq!(ledger.tag_colours["typo"], 0, "kept for when it returns");
+        // The next new tag takes a colour that no tag in use has.
+        o.spaces[0]
+            .tokens
+            .insert(TOKEN_TAGS.into(), "api#1,next".into());
+        run(&mut ledger, &mut o, at(2));
+        let next = ledger.tag_colours["next"];
+        assert!(![1, 2, fresh].contains(&next), "{next}");
+    }
+
+    #[test]
+    fn rows_seen_for_the_first_time_get_their_tags_back() {
+        let mut ledger = tagged_ledger();
+        let mut o = tagged(true, None, None);
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some("api#1"));
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some("api#1"));
+        assert_eq!(ledger.conversations["c"].tags.as_deref(), Some("api#1"));
+    }
+
+    #[test]
+    fn tags_cleared_on_a_later_look_are_removed() {
+        let mut ledger = tagged_ledger();
+        let mut o = tagged(false, None, Some(" , "));
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(ledger.conversations["c"].tags, None);
+        assert_eq!(ledger.spaces["w1"].tags, None);
+        // A token with no tag in it is taken away.
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), None);
+        // The colour is kept, so the tag looks the same when it is used again.
+        assert_eq!(ledger.tag_colours["api"], 1);
+    }
+
+    #[test]
+    fn a_colour_picked_on_one_row_reaches_every_row_with_the_tag() {
+        let mut ledger = tagged_ledger();
+        let mut o = tagged(false, Some("api#5"), Some("api#1"));
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(ledger.tag_colours["api"], 5);
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some("api#5"));
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some("api#5"));
+        // The other row's old colour is not read as a pick on the next look.
+        run(&mut ledger, &mut o, at(2));
+        assert_eq!(ledger.tag_colours["api"], 5);
+    }
+
+    #[test]
+    fn a_colour_on_a_first_sighting_is_not_a_pick() {
+        let mut ledger = tagged_ledger();
+        ledger.tag_colours.insert("api".into(), 7);
+        let mut o = tagged(true, Some("api#1"), None);
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(ledger.tag_colours["api"], 7);
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some("api#7"));
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some("api#7"));
+    }
+
+    #[test]
+    fn a_space_whose_label_changed_does_not_get_the_old_tags() {
+        let mut ledger = tagged_ledger();
+        let mut o = tagged(true, None, None);
+        o.spaces[0].label = "other".into();
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), None);
+        assert_eq!(ledger.spaces["w1"].tags, None);
     }
 
     #[test]

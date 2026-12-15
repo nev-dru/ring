@@ -31,6 +31,7 @@ mod overlay_input;
 mod preferences;
 mod render;
 mod ring_groups;
+mod ring_tags;
 mod scroll;
 mod settings;
 mod state;

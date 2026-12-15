@@ -8,6 +8,7 @@ impl ClientContextMenuOverlay {
         let item = |label: &'static str, action| ClientContextMenuItem {
             label: label.into(),
             action,
+            swatch: None,
         };
         let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
@@ -87,6 +88,28 @@ impl ClientContextMenuOverlay {
             ClientContextMenuTarget::RingHeader => {
                 vec![item("Edit group...", Action::RingEditGroup)]
             }
+            ClientContextMenuTarget::RingTagColours => {
+                let current = self
+                    .ring
+                    .as_ref()
+                    .and_then(|ring| ring.tags.get(ring.picking?)?.1);
+                return (0..ring_tags::COLOURS)
+                    .map(|colour| ClientContextMenuItem {
+                        label: format!(
+                            "{}■ {}",
+                            if current == Some(colour) {
+                                "✓ "
+                            } else {
+                                "  "
+                            },
+                            ring_tags::colour_name(colour)
+                        )
+                        .into(),
+                        action: Action::RingPickColour(colour),
+                        swatch: Some(colour),
+                    })
+                    .collect();
+            }
         };
         if let Some(ring) = self.ring.as_ref().filter(|ring| ring.row.is_some()) {
             items.extend(ring.groups.iter().enumerate().map(|(index, group)| {
@@ -98,12 +121,21 @@ impl ClientContextMenuOverlay {
                     }
                     .into(),
                     action: Action::RingMoveToGroup(index),
+                    swatch: None,
                 }
             }));
             items.push(item("New group...", Action::RingNewGroup));
             if ring.current != ring_groups::GroupId::Ungrouped {
                 items.push(item("Remove from group", Action::RingUngroup));
             }
+            items.push(item("Tags...", Action::RingEditTags));
+            items.extend(ring.tags.iter().enumerate().map(|(index, (name, _))| {
+                ClientContextMenuItem {
+                    label: format!("Colour of {name}...").into(),
+                    action: Action::RingTagColour(index),
+                    swatch: None,
+                }
+            }));
         }
         items
     }
@@ -353,11 +385,36 @@ impl ClientShellState {
         row: Option<ring_groups::Target>,
         current: ring_groups::GroupId,
     ) -> Option<RingMenu> {
+        let tags = row
+            .as_ref()
+            .and_then(|row| {
+                let snapshot = self.snapshot.as_deref()?;
+                let tokens = match row {
+                    ring_groups::Target::Workspace(id) => {
+                        &snapshot
+                            .workspaces
+                            .iter()
+                            .find(|workspace| &workspace.workspace_id == id)?
+                            .tokens
+                    }
+                    ring_groups::Target::Pane(id) => {
+                        &snapshot
+                            .agents
+                            .iter()
+                            .find(|agent| &agent.pane_id == id)?
+                            .tokens
+                    }
+                };
+                Some(ring_tags::of(tokens))
+            })
+            .unwrap_or_default();
         self.ring_active().then(|| RingMenu {
             panel,
             row,
             current,
             groups: self.ring_group_infos(panel),
+            tags,
+            picking: None,
         })
     }
 
@@ -420,6 +477,7 @@ impl ClientShellState {
     fn activate_ring_context_action(
         &mut self,
         ring: Option<RingMenu>,
+        at: (u16, u16),
         action: ClientContextMenuAction,
         outcome: &mut ClientShellInput,
     ) {
@@ -453,6 +511,46 @@ impl ClientShellState {
                         creating: true,
                     },
                 }));
+            }
+            (ClientContextMenuAction::RingEditTags, Some(row)) => {
+                self.overlay = Some(ClientShellOverlay::Rename(ClientRenameOverlay {
+                    title: ring_tags::EDITOR_TITLE,
+                    input: TextEditor::new(&ring_tags::editor_line(&ring.tags), false),
+                    target: ClientRenameTarget::RingTags {
+                        row,
+                        shown: ring.tags,
+                    },
+                }));
+            }
+            (ClientContextMenuAction::RingTagColour(index), Some(row)) => {
+                // The colours open where the menu was, on the tag's own colour.
+                let highlighted = ring
+                    .tags
+                    .get(index)
+                    .and_then(|(_, colour)| *colour)
+                    .map_or(0, usize::from);
+                self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+                    target: ClientContextMenuTarget::RingTagColours,
+                    x: at.0,
+                    y: at.1,
+                    highlighted,
+                    scroll: 0,
+                    ring: Some(RingMenu {
+                        panel: ring.panel,
+                        row: Some(row),
+                        current: ring.current,
+                        groups: Vec::new(),
+                        tags: ring.tags,
+                        picking: Some(index),
+                    }),
+                }));
+            }
+            (ClientContextMenuAction::RingPickColour(colour), Some(row)) => {
+                let mut tags = ring.tags;
+                if let Some(tag) = ring.picking.and_then(|index| tags.get_mut(index)) {
+                    tag.1 = Some(colour);
+                    self.push_endpoint_method(ring_tags::request(&row, &tags), outcome);
+                }
             }
             (ClientContextMenuAction::RingEditGroup, None) => {
                 if let Some(group) = ring.groups.iter().find(|group| group.id == ring.current) {
@@ -492,8 +590,11 @@ impl ClientShellState {
                 | ClientContextMenuAction::RingNewGroup
                 | ClientContextMenuAction::RingUngroup
                 | ClientContextMenuAction::RingEditGroup
+                | ClientContextMenuAction::RingEditTags
+                | ClientContextMenuAction::RingTagColour(_)
+                | ClientContextMenuAction::RingPickColour(_)
         ) {
-            self.activate_ring_context_action(menu.ring, action, outcome);
+            self.activate_ring_context_action(menu.ring, (menu.x, menu.y), action, outcome);
             outcome.repaint = true;
             return;
         }
@@ -521,7 +622,9 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
-            ClientContextMenuTarget::Agent | ClientContextMenuTarget::RingHeader => {}
+            ClientContextMenuTarget::Agent
+            | ClientContextMenuTarget::RingHeader
+            | ClientContextMenuTarget::RingTagColours => {}
         }
         outcome.repaint = true;
     }

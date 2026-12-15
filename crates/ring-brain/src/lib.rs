@@ -23,6 +23,7 @@ pub mod search;
 pub mod settings;
 pub mod stats;
 pub mod sweep;
+pub mod tags;
 pub mod transcript;
 
 #[cfg(test)]

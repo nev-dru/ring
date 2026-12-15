@@ -46,6 +46,8 @@ pub struct Conversation {
     pub visited_at: Option<u64>,
     /// The local day number when the sweep last dealt with it.
     pub swept_on: Option<i64>,
+    /// The tags token this row last showed or was given: `name#colour` pairs.
+    pub tags: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,8 @@ pub struct SpaceEntry {
     pub group: Option<String>,
     /// The group description this row last showed.
     pub note: Option<String>,
+    /// The tags token this row last showed or was given: `name#colour` pairs.
+    pub tags: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +83,9 @@ pub struct Ledger {
     /// The local day number and the conversations the sweep dealt with on it: kept, moved,
     /// gone to, or closed. The day's batch is what is left of the limit.
     pub swept_today: Option<(i64, std::collections::BTreeSet<String>)>,
+    /// The colour of each tag, as a place in the sidebar's palette, keyed by lowercased name.
+    /// A tag keeps its colour when no row has it any more, so it looks the same next time.
+    pub tag_colours: BTreeMap<String, u8>,
 }
 
 impl Default for Ledger {
@@ -91,6 +98,7 @@ impl Default for Ledger {
             current: None,
             previous: None,
             swept_today: None,
+            tag_colours: BTreeMap::new(),
         }
     }
 }
@@ -252,6 +260,7 @@ mod tests {
                 label: "api".into(),
                 group: Some("Billing".into()),
                 note: Some("Q4".into()),
+                ..SpaceEntry::default()
             },
         );
         ledger.groups.insert(

@@ -1311,7 +1311,8 @@ fn space_menu_lists_every_group_then_new_and_remove() {
             "✓ In billing",
             "Move to infra",
             "New group...",
-            "Remove from group"
+            "Remove from group",
+            "Tags..."
         ]
     );
 }
@@ -1328,7 +1329,8 @@ fn agent_row_right_click_opens_the_group_items() {
             "✓ In alpha",
             "Move to beta",
             "New group...",
-            "Remove from group"
+            "Remove from group",
+            "Tags..."
         ]
     );
 }
@@ -1341,7 +1343,7 @@ fn ungrouped_row_has_no_remove_entry() {
     mouse(&mut state, RIGHT, row.x + 3, row.y);
     assert_eq!(
         menu_labels(&state),
-        ["Move to alpha", "Move to beta", "New group..."]
+        ["Move to alpha", "Move to beta", "New group...", "Tags..."]
     );
 }
 
@@ -1496,7 +1498,7 @@ fn menu_with_more_items_than_rows_scrolls_and_keeps_new_group_reachable() {
     let row = agent_rect(&state, "u1");
     mouse(&mut state, RIGHT, row.x + 3, row.y);
     let labels = menu_labels(&state);
-    assert_eq!(labels.len(), 31, "30 groups and New group...");
+    assert_eq!(labels.len(), 32, "30 groups, New group... and Tags...");
     state.compose(106, 24).expect("frame");
     let drawn = state.hits.context_menu_rows.len();
     assert!(drawn <= 22, "the menu fits the 24-row screen, drew {drawn}");
@@ -1963,4 +1965,251 @@ fn ungrouped_sidebars_have_no_guide_line() {
     assert!(space_rows(&state, &frame)
         .iter()
         .all(|row| !row.contains('│')));
+}
+
+// ---- tags ----
+
+const TAGS: &str = "ring_taglist";
+
+fn cell_bg(frame: &FrameData, area: Rect, needle: &str) -> u32 {
+    let (x, y) = cell_symbol_position(frame, area, needle);
+    frame.cells[y as usize * frame.width as usize + x as usize].bg
+}
+
+#[test]
+fn tags_are_coloured_chips_and_one_tag_has_one_colour_in_both_panels() {
+    let spaces = vec![
+        space(
+            "ws_a",
+            "alpha",
+            &[(TAGS, "api#1,urgent#0")],
+            AgentStatus::Idle,
+            true,
+        ),
+        space("ws_b", "beta", &[(TAGS, "api#1")], AgentStatus::Idle, false),
+        space("ws_c", "gamma", &[], AgentStatus::Idle, false),
+    ];
+    let mut state = shell(&Config::default(), spaces);
+    let frame = state.compose(106, 30).expect("frame");
+    let rows = space_rows(&state, &frame);
+    // The chips sit at the right end of the row; a row with no tags is as it was.
+    let alpha = position(&rows, "alpha");
+    // Each chip is a pill: a round cap, the name, a round cap.
+    assert!(
+        rows[alpha]
+            .trim_end()
+            .ends_with("\u{e0b6}api\u{e0b4}\u{e0b6}urgent\u{e0b4}"),
+        "{rows:?}"
+    );
+    assert!(rows[position(&rows, "beta")]
+        .trim_end()
+        .ends_with("\u{e0b6}api\u{e0b4}"));
+    assert!(rows[position(&rows, "gamma")].trim_end().ends_with("gamma"));
+    let body = state.hits.workspace_body;
+    let row = |id: &str| space_rect(&state, id);
+    let api_a = cell_bg(&frame, row("ws_a"), "api");
+    let api_b = cell_bg(&frame, row("ws_b"), "api");
+    let urgent = cell_bg(&frame, row("ws_a"), "urgent");
+    assert_eq!(api_a, api_b, "one tag, one colour");
+    assert_ne!(api_a, urgent, "two tags, two colours");
+    assert_ne!(
+        api_a,
+        cell_bg(&frame, body, "gamma"),
+        "a chip has its own background"
+    );
+    // A cap is drawn in the chip's colour on the row's own background, so the ends look round.
+    let (x, y) = cell_symbol_position(&frame, row("ws_b"), "\u{e0b6}");
+    let cap = &frame.cells[y as usize * frame.width as usize + x as usize];
+    assert_eq!(cap.fg, api_b);
+    assert_ne!(cap.bg, api_b);
+
+    // The agents panel draws the same tag in the same colour.
+    let mut agents = agent_shell(
+        Spaces,
+        vec![agent(
+            "p1",
+            "one",
+            &[(TAGS, "api#1")],
+            AgentStatus::Idle,
+            1,
+            true,
+        )],
+    );
+    let frame = agents.compose(106, 30).expect("frame");
+    let rows = agent_rows_text(&agents, &frame);
+    assert!(
+        rows[0].trim_end().ends_with("\u{e0b6}api\u{e0b4}"),
+        "{rows:?}"
+    );
+    assert_eq!(cell_bg(&frame, agent_rect(&agents, "p1"), "api"), api_a);
+}
+
+#[test]
+fn tags_that_do_not_fit_are_counted_and_leave_room_for_the_name() {
+    let many = "one#0,two#1,three#2,four#3,five#4,six#5,seven#6";
+    let spaces = vec![space(
+        "ws_a",
+        "alpha",
+        &[(TAGS, many)],
+        AgentStatus::Idle,
+        true,
+    )];
+    let mut state = shell(&Config::default(), spaces);
+    let frame = state.compose(106, 30).expect("frame");
+    let rows = space_rows(&state, &frame);
+    let row = rows[position(&rows, "alpha")].trim_end().to_string();
+    assert!(row.contains("alpha") && row.contains("one"), "{row:?}");
+    // The last thing on the row is the count of the tags left out.
+    let count: usize = row.rsplit_once(" +").expect("a count").1.parse().unwrap();
+    assert!((3..=6).contains(&count), "{row:?}");
+    let pills = row.split_once("alpha").unwrap().1.trim_start();
+    assert!(
+        pills.chars().count() <= row.chars().count() * 3 / 5 + 1,
+        "{row:?}"
+    );
+}
+
+/// Type `text` into the open tags box and press Enter.
+fn submit_tags_editor(state: &mut ClientShellState, text: &str) -> Vec<Method> {
+    match state.overlay.as_mut() {
+        Some(ClientShellOverlay::Rename(rename)) => {
+            assert_eq!(rename.title, "tags, with commas between");
+            rename.input = TextEditor::new(text, false);
+        }
+        _ => panic!("the tags editor is not open"),
+    }
+    let mut outcome = ClientShellInput::default();
+    state.save_rename_overlay(&mut outcome);
+    assert!(state.overlay.is_none(), "the editor closes on submit");
+    methods(&outcome)
+}
+
+#[test]
+fn the_tags_box_shows_the_rows_tags_and_sends_what_was_typed() {
+    let mut state = agent_shell(
+        Spaces,
+        vec![agent(
+            "p1",
+            "one",
+            &[(TAGS, "api#4,urgent#0")],
+            AgentStatus::Idle,
+            1,
+            true,
+        )],
+    );
+    state.compose(106, 40).expect("frame");
+    let row = agent_rect(&state, "p1");
+    mouse(&mut state, RIGHT, row.x + 3, row.y);
+    assert!(choose(&mut state, "Tags...").is_empty());
+    assert_eq!(editor_text(&state), "api, urgent");
+    // A tag that stays keeps its colour; a new one has none yet: Ring's daemon gives it one.
+    let sent = submit_tags_editor(&mut state, " API ,  new one,,api ");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        token_patch(&sent[0]),
+        ("p1", vec![(TAGS, Some("API#4,new one"))])
+    );
+
+    // An empty box takes the tags away. A space works the same way.
+    let spaces = vec![space(
+        "ws_a",
+        "alpha",
+        &[(TAGS, "api#1")],
+        AgentStatus::Idle,
+        true,
+    )];
+    let mut state = shell(&Config::default(), spaces);
+    state.compose(106, 40).expect("frame");
+    let row = space_rect(&state, "ws_a");
+    mouse(&mut state, RIGHT, row.x + 3, row.y);
+    choose(&mut state, "Tags...");
+    let sent = submit_tags_editor(&mut state, "  ");
+    assert_eq!(token_patch(&sent[0]), ("ws_a", vec![(TAGS, None)]));
+}
+
+#[test]
+fn a_tags_colour_is_picked_from_a_list_of_swatches() {
+    let mut state = agent_shell(
+        Spaces,
+        vec![agent(
+            "p1",
+            "one",
+            &[(TAGS, "api#4,urgent#0")],
+            AgentStatus::Idle,
+            1,
+            true,
+        )],
+    );
+    state.compose(106, 40).expect("frame");
+    let row = agent_rect(&state, "p1");
+    mouse(&mut state, RIGHT, row.x + 3, row.y);
+    let labels = menu_labels(&state);
+    assert!(
+        labels.contains(&"Colour of api...".to_string()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"Colour of urgent...".to_string()),
+        "{labels:?}"
+    );
+    // Choosing a tag opens the colours: twelve, the tag's own one ticked.
+    assert!(choose(&mut state, "Colour of api...").is_empty());
+    let colours = menu_labels(&state);
+    assert_eq!(colours.len(), 12, "{colours:?}");
+    assert_eq!(
+        colours
+            .iter()
+            .filter(|label| label.starts_with('✓'))
+            .count(),
+        1
+    );
+    assert!(colours[4].starts_with('✓'), "{colours:?}");
+    // Each colour is drawn in itself.
+    let frame = state.compose(106, 40).expect("frame");
+    let swatches: std::collections::HashSet<u32> = (0..12)
+        .map(|n| {
+            let name = colours[n].trim_start_matches(['✓', ' ', '■']).to_string();
+            let (x, y) = cell_symbol_position(&frame, Rect::new(0, 0, 106, 40), &name);
+            frame.cells[y as usize * frame.width as usize + x as usize - 2].fg
+        })
+        .collect();
+    assert_eq!(swatches.len(), 12, "twelve different colours");
+    // The pick is sent as that tag's colour; the other tag is left as it is.
+    let label = colours[7].clone();
+    let sent = choose(&mut state, &label);
+    assert_eq!(
+        token_patch(&sent[0]),
+        ("p1", vec![(TAGS, Some("api#7,urgent#0"))])
+    );
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn a_name_the_tags_cut_ends_in_an_ellipsis() {
+    let spaces = vec![
+        space(
+            "ws_a",
+            "a very long name for a space that is cut",
+            &[(TAGS, "api#1,ui#0")],
+            AgentStatus::Idle,
+            true,
+        ),
+        space(
+            "ws_b",
+            "short",
+            &[(TAGS, "api#1")],
+            AgentStatus::Idle,
+            false,
+        ),
+    ];
+    let mut state = shell(&Config::default(), spaces);
+    let frame = state.compose(106, 30).expect("frame");
+    let rows = space_rows(&state, &frame);
+    let long = rows[position(&rows, "a very")].trim_end().to_string();
+    assert!(
+        long.ends_with("… \u{e0b6}api\u{e0b4}\u{e0b6}ui\u{e0b4}"),
+        "{long:?}"
+    );
+    let short = rows[position(&rows, "short")].trim_end().to_string();
+    assert!(!short.contains('…'), "{short:?}");
 }

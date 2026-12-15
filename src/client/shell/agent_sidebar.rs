@@ -241,6 +241,14 @@ pub(super) fn render_agent_panel(
                     }
                     render_agent_row(buffer, content, row, config);
                 }
+                if let Some(agent) = agents.iter().find(|agent| agent.pane_id == row.pane_id) {
+                    super::ring_tags::draw(
+                        buffer,
+                        Rect::new(content.x, rect.y, content.width, 1),
+                        &super::ring_tags::of(&agent.tokens),
+                        &config.palette,
+                    );
+                }
             }
         },
     );

@@ -15,6 +15,7 @@ use crate::hook;
 use crate::ledger::{self, Ledger};
 use crate::model::{Observation, Status};
 use crate::paths::Paths;
+use crate::tags::TOKEN_TAGS;
 use crate::transcript;
 
 #[derive(Clone, Copy, Debug)]
@@ -80,7 +81,7 @@ impl Seen {
         for agent in &mut obs.agents {
             let row = format!("agent:{}:{}", agent.pane_id, key_of(agent));
             agent.first_seen = !self.carried.contains(&row);
-            if agent.tokens.contains_key(TOKEN_GROUP) {
+            if agent.tokens.contains_key(TOKEN_GROUP) || agent.tokens.contains_key(TOKEN_TAGS) {
                 self.carried.insert(row.clone());
             }
             present.insert(row);
@@ -88,7 +89,7 @@ impl Seen {
         for space in &mut obs.spaces {
             let row = format!("space:{}", space.workspace_id);
             space.first_seen = !self.carried.contains(&row);
-            if space.tokens.contains_key(TOKEN_GROUP) {
+            if space.tokens.contains_key(TOKEN_GROUP) || space.tokens.contains_key(TOKEN_TAGS) {
                 self.carried.insert(row.clone());
             }
             present.insert(row);
@@ -504,6 +505,7 @@ mod tests {
                 label: "api".into(),
                 group: Some("billing".into()),
                 note: None,
+                ..ledger::SpaceEntry::default()
             },
         );
         ledger.groups.insert(

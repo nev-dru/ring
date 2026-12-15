@@ -250,10 +250,17 @@ pub(super) fn group_request(target: &Target, group: Option<&str>, note: Option<&
     let group = group.and_then(normalize_name);
     // A row with no group carries no description.
     let note = group.as_ref().and_then(|_| note.and_then(normalize_note));
-    let tokens = HashMap::from([
-        (TOKEN_GROUP.to_string(), group),
-        (TOKEN_NOTE.to_string(), note),
-    ]);
+    report(
+        target,
+        HashMap::from([
+            (TOKEN_GROUP.to_string(), group),
+            (TOKEN_NOTE.to_string(), note),
+        ]),
+    )
+}
+
+/// The request that sets (`Some`) or clears (`None`) Ring's tokens on a row.
+pub(super) fn report(target: &Target, tokens: HashMap<String, Option<String>>) -> Method {
     match target {
         Target::Workspace(workspace_id) => {
             Method::WorkspaceReportMetadata(crate::api::schema::WorkspaceReportMetadataParams {

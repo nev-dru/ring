@@ -362,6 +362,12 @@ pub(crate) fn render_sidebar(
             dragged,
             palette,
         );
+        super::super::ring_tags::draw(
+            buffer,
+            Rect::new(content.x, content.y, content.width, 1),
+            &super::super::ring_tags::of(&workspace.tokens),
+            palette,
+        );
         let group_toggle = render_parent_group_toggle(
             buffer,
             rect,

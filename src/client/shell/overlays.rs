@@ -210,6 +210,12 @@ pub(crate) fn render_context_menu(
         };
         buffer.set_style(row, style);
         put_text(buffer, row.x, row.y, row.width, &item.label, style);
+        // Ring: a colour to pick is shown by its own square.
+        if let (Some(swatch), Some(byte)) = (item.swatch, item.label.find('■')) {
+            let x = row.x + display_width(&item.label[..byte]);
+            let colour = super::ring_tags::colour(swatch, palette);
+            put_text(buffer, x, row.y, 1, "■", style.fg(colour));
+        }
         rows.push((row, index));
     }
     Some(OverlayRender {
