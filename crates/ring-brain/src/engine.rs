@@ -268,7 +268,7 @@ fn reconcile_groups(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> 
 /// row's tags now, and a colour in it that the row did not show before was picked by the user
 /// and becomes that tag's colour everywhere. A row seen for the first time is different, for
 /// herdr forgets tokens when it restarts: no token there means "put the tags back", and a
-/// colour there is never a pick.
+/// colour there is never a pick, though it is kept for a tag that has no colour yet.
 fn reconcile_tags(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> Changes {
     let Ledger {
         conversations,
@@ -313,9 +313,7 @@ fn reconcile_tags(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> Ch
 
     // First learn every pick, so that one step brings every row with the tag into line.
     for (_, shown, fresh, recorded) in &rows {
-        let (Some(shown), false) = (shown, *fresh) else {
-            continue;
-        };
+        let Some(shown) = shown else { continue };
         if Some(*shown) == recorded.as_ref() {
             continue;
         }
@@ -323,6 +321,11 @@ fn reconcile_tags(ledger: &mut Ledger, obs: &Observation, keys: &[String]) -> Ch
         for (name, colour) in tags::parse(shown) {
             let Some(colour) = colour else { continue };
             let key = tags::key(&name);
+            if *fresh {
+                // Not a pick, but for a tag with no colour yet it is the one to keep.
+                tag_colours.entry(key).or_insert(colour);
+                continue;
+            }
             let shown_before = before
                 .iter()
                 .any(|(other, was)| tags::key(other) == key && *was == Some(colour));
@@ -1635,6 +1638,18 @@ mod tests {
         assert_eq!(ledger.tag_colours["api"], 7);
         assert_eq!(token(&o, "c", TOKEN_TAGS), Some("api#7"));
         assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some("api#7"));
+    }
+
+    #[test]
+    fn a_colour_on_a_first_sighting_is_taken_when_the_tag_has_none_yet() {
+        // A daemon that starts on rows the user already tagged and coloured: the ledger knows
+        // nothing, so what the rows show is all there is to go by.
+        let mut ledger = Ledger::default();
+        let mut o = tagged(true, Some("aaa"), Some("kjhf#6,aaa#4"));
+        run(&mut ledger, &mut o, at(1));
+        assert_eq!(space_token(&o, "w1", TOKEN_TAGS), Some("kjhf#6,aaa#4"));
+        assert_eq!(token(&o, "c", TOKEN_TAGS), Some("aaa#4"));
+        assert_eq!(ledger.tag_colours["aaa"], 4);
     }
 
     #[test]
