@@ -357,6 +357,20 @@ fn daemon_running(env: &Env) -> bool {
     }
 }
 
+/// Whether the daemon that wrote `lock` when it began is older than the program at `program`:
+/// Ring was installed again since, and the daemon still runs the build from before.
+fn outdated(lock: &Path, program: &Path) -> bool {
+    let changed = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    match (changed(lock), changed(program)) {
+        (Some(began), Some(installed)) => began < installed,
+        _ => false,
+    }
+}
+
 /// End this session's daemon, if one is running, and wait for it to let go of the lock. The
 /// daemon keeps the ledger in memory, so it has to be gone before the ledger is wiped, and a
 /// stopped session should not leave one behind to race the next start.
@@ -635,6 +649,13 @@ fn start(env: &Env, input: &mut dyn BufRead, out: &mut dyn Write) -> i32 {
     }
     if !may_start(env, input, out) {
         return 0;
+    }
+    // A daemon from before the last install would go on running the old build, however often
+    // the window is reopened. It keeps nothing that is not in the ledger, so it is replaced.
+    if let Ok(ring) = std::env::current_exe() {
+        if daemon_running(env) && outdated(&env.paths.lock, &ring) {
+            stop_daemon(env);
+        }
     }
     if !daemon_running(env) {
         // The daemon belongs to the session, not to this terminal: its own process group, no
@@ -1202,6 +1223,31 @@ mod tests {
         assert!(!env.paths.ledger.exists());
         let _ = daemon.kill();
         let _ = daemon.wait();
+    }
+
+    #[test]
+    fn a_daemon_started_before_the_program_was_last_installed_is_outdated() {
+        let dir = temp_dir("outdated");
+        let (lock, program) = (dir.join("lock"), dir.join("ring"));
+        let at = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        let touch = |path: &Path, seconds: u64| {
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(at(seconds)).unwrap();
+        };
+        touch(&lock, 1_000);
+        touch(&program, 2_000);
+        assert!(
+            outdated(&lock, &program),
+            "installed after the daemon began"
+        );
+        touch(&lock, 3_000);
+        assert!(
+            !outdated(&lock, &program),
+            "the daemon began after the install"
+        );
+        // What cannot be read is never a reason to restart.
+        assert!(!outdated(&dir.join("none"), &program));
+        assert!(!outdated(&lock, &dir.join("none")));
     }
 
     #[test]
