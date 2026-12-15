@@ -647,7 +647,18 @@ fn render_rename_overlay(
     v: &ClientRenameOverlay,
     p: &Palette,
 ) -> Option<OverlayRender> {
-    let q = popup(b.area, 56, 7)?;
+    // Ring: the tags box grows by a line for each tag it offers, and one for the keys.
+    let offered = super::ring_tags::suggestions(v);
+    let marked = match &v.target {
+        ClientRenameTarget::RingTags { marked, .. } => (*marked).min(offered.len().max(1) - 1),
+        _ => 0,
+    };
+    let extra = if offered.is_empty() {
+        0
+    } else {
+        offered.len() as u16 + 1
+    };
+    let q = popup(b.area, 56, 7 + extra)?;
     let i = panel(b, q, p.accent, p.panel_bg)?;
     put_text(
         b,
@@ -668,7 +679,48 @@ fn render_rename_overlay(
         &v.input,
         Style::default().fg(p.text).bg(p.surface0),
     );
-    let rs = row(i, &[8, 10, 12], 2, 3);
+    let mut offered_rows = Vec::new();
+    for (index, (name, tag_colour)) in offered.iter().enumerate() {
+        let line = Rect::new(i.x, i.y + 3 + index as u16, i.width, 1);
+        if line.y + 2 >= i.bottom() {
+            break;
+        }
+        let back = if index == marked {
+            p.surface1
+        } else {
+            p.panel_bg
+        };
+        b.set_style(line, Style::default().bg(back));
+        let colour = tag_colour.map_or(p.overlay0, |c| super::ring_tags::colour(c, p));
+        put_text(
+            b,
+            line.x + 1,
+            line.y,
+            1,
+            "●",
+            Style::default().fg(colour).bg(back),
+        );
+        put_text(
+            b,
+            line.x + 3,
+            line.y,
+            line.width.saturating_sub(3),
+            name,
+            Style::default().fg(p.text).bg(back),
+        );
+        offered_rows.push((line, index));
+    }
+    if !offered_rows.is_empty() {
+        put_text(
+            b,
+            i.x + 1,
+            i.y + 3 + offered_rows.len() as u16,
+            i.width.saturating_sub(1),
+            "↑↓: mark   tab: take   or click one",
+            Style::default().fg(p.overlay0).bg(p.panel_bg),
+        );
+    }
+    let rs = row(i, &[8, 10, 12], 2, 3 + extra);
     let [save, clear, cancel] = rs.as_slice() else {
         return None;
     };
@@ -698,6 +750,7 @@ fn render_rename_overlay(
         worktree_search: Rect::default(),
         worktree_rows: Vec::new(),
         cursor,
+        menu_rows: offered_rows,
         ..OverlayRender::default()
     })
 }

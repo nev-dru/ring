@@ -519,6 +519,12 @@ impl ClientShellState {
                     target: ClientRenameTarget::RingTags {
                         row,
                         shown: ring.tags,
+                        known: self
+                            .snapshot
+                            .as_deref()
+                            .map(ring_tags::in_use)
+                            .unwrap_or_default(),
+                        marked: 0,
                     },
                 }));
             }

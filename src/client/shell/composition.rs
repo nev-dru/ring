@@ -676,6 +676,8 @@ impl ClientShellState {
                 )?;
                 occlusion.cover(rendered.area);
                 self.hits.overlay_primary = rendered.primary;
+                // Ring: the tags box's offered tags are clicked like a menu's rows.
+                self.hits.context_menu_rows = rendered.menu_rows;
                 self.hits.overlay_clear = rendered.clear;
                 self.hits.overlay_cancel = rendered.cancel;
                 self.hits.navigator_popup = rendered.navigator_popup;

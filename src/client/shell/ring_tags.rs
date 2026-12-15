@@ -18,6 +18,8 @@ pub(super) const TOKEN_TAGS: &str = "ring_taglist";
 pub(super) const EDITOR_TITLE: &str = "tags, with commas between";
 /// How many colours there are to pick from. Ring's daemon counts the same.
 pub(super) const COLOURS: u8 = 12;
+/// The most tags offered under the tags box.
+pub(super) const OFFERED: usize = 6;
 const TAG_MAX: usize = 20;
 const TAGS_MAX: usize = 8;
 
@@ -79,6 +81,64 @@ pub(super) fn typed(text: &str, shown: &[Tag]) -> Vec<Tag> {
             (name, colour)
         })
         .collect()
+}
+
+/// Every tag some row of the sidebar has, each once, by name.
+pub(super) fn in_use(snapshot: &super::ClientShellSnapshot) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = Vec::new();
+    let rows = snapshot
+        .workspaces
+        .iter()
+        .map(|workspace| &workspace.tokens)
+        .chain(snapshot.agents.iter().map(|agent| &agent.tokens));
+    for tag in rows.flat_map(|tokens| of(tokens)) {
+        if !tags
+            .iter()
+            .any(|(name, _)| name.to_lowercase() == tag.0.to_lowercase())
+        {
+            tags.push(tag);
+        }
+    }
+    tags.sort_by_key(|(name, _)| name.to_lowercase());
+    tags
+}
+
+/// What the box has after its last comma: the tag being typed.
+fn being_typed(text: &str) -> &str {
+    text.rsplit(',').next().unwrap_or("").trim()
+}
+
+/// The tags to offer under the tags box: the known ones that hold what is being typed, the
+/// ones that start with it first, without those already in the box. At most `OFFERED`.
+pub(super) fn suggestions(rename: &super::ClientRenameOverlay) -> Vec<Tag> {
+    let super::ClientRenameTarget::RingTags { known, .. } = &rename.target else {
+        return Vec::new();
+    };
+    let text = rename.input.as_str();
+    let typing = being_typed(text).to_lowercase();
+    let before = text.rsplit_once(',').map_or("", |(before, _)| before);
+    let listed: Vec<String> = parse(before)
+        .into_iter()
+        .map(|(name, _)| name.to_lowercase())
+        .collect();
+    let mut offered: Vec<&Tag> = known
+        .iter()
+        .filter(|(name, _)| {
+            let name = name.to_lowercase();
+            name.contains(&typing) && !listed.contains(&name) && name != typing
+        })
+        .collect();
+    // A stable sort: by name within the ones that start with it, then within the rest.
+    offered.sort_by_key(|(name, _)| !name.to_lowercase().starts_with(&typing));
+    offered.into_iter().take(OFFERED).cloned().collect()
+}
+
+/// The box's text with the tag being typed replaced by `name`, ready for the next tag.
+pub(super) fn taken(text: &str, name: &str) -> String {
+    match text.rsplit_once(',') {
+        Some((before, _)) => format!("{}, {name}, ", before.trim_end()),
+        None => format!("{name}, "),
+    }
 }
 
 /// The request that gives `target` these tags; none takes the token away.

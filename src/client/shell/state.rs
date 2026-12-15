@@ -333,6 +333,9 @@ pub(super) enum ClientRenameTarget {
     RingTags {
         row: super::ring_groups::Target,
         shown: Vec<super::ring_tags::Tag>,
+        /// Every tag in use, to offer under the box, and the one marked there.
+        known: Vec<super::ring_tags::Tag>,
+        marked: usize,
     },
     NewTab {
         workspace_id: String,

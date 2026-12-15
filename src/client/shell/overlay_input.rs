@@ -914,6 +914,34 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         }
+        // Ring: the tags box offers the tags in use. Up and Down mark one, Tab takes it.
+        let offered = ring_tags::suggestions(rename);
+        if let ClientRenameTarget::RingTags { marked, .. } = &mut rename.target {
+            match key.code {
+                KeyCode::Down | KeyCode::Up if !offered.is_empty() => {
+                    let last = offered.len() - 1;
+                    *marked = match key.code {
+                        KeyCode::Down if *marked >= last => 0,
+                        KeyCode::Down => *marked + 1,
+                        _ if *marked == 0 => last,
+                        _ => *marked - 1,
+                    };
+                    outcome.repaint = true;
+                    return;
+                }
+                KeyCode::Tab => {
+                    if let Some((name, _)) = offered.get((*marked).min(offered.len().max(1) - 1)) {
+                        rename.input =
+                            TextEditor::new(&ring_tags::taken(rename.input.as_str(), name), false);
+                        *marked = 0;
+                    }
+                    outcome.repaint = true;
+                    return;
+                }
+                // Anything else changes what is typed, so the mark starts at the top again.
+                _ => *marked = 0,
+            }
+        }
         if key
             .generated_text
             .as_deref()
@@ -990,9 +1018,13 @@ impl ClientShellState {
                 }
                 None
             }
-            ClientRenameTarget::RingTags { row, shown } => {
-                // An empty box takes the row's tags away.
-                let tags = ring_tags::typed(trimmed, &shown);
+            ClientRenameTarget::RingTags {
+                row, shown, known, ..
+            } => {
+                // An empty box takes the row's tags away. A tag keeps the colour it has on
+                // this row, or on any other.
+                let coloured: Vec<_> = shown.into_iter().chain(known).collect();
+                let tags = ring_tags::typed(trimmed, &coloured);
                 self.push_endpoint_method(ring_tags::request(&row, &tags), outcome);
                 None
             }

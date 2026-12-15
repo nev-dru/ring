@@ -2213,3 +2213,108 @@ fn a_name_the_tags_cut_ends_in_an_ellipsis() {
     let short = rows[position(&rows, "short")].trim_end().to_string();
     assert!(!short.contains('…'), "{short:?}");
 }
+
+/// The names the open tags box offers, in order.
+fn offered(state: &ClientShellState) -> Vec<String> {
+    match state.overlay.as_ref() {
+        Some(ClientShellOverlay::Rename(rename)) => super::super::ring_tags::suggestions(rename)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        _ => panic!("the tags editor is not open"),
+    }
+}
+
+fn type_in_box(state: &mut ClientShellState, text: &str) {
+    match state.overlay.as_mut() {
+        Some(ClientShellOverlay::Rename(rename)) => rename.input = TextEditor::new(text, false),
+        _ => panic!("the tags editor is not open"),
+    }
+}
+
+fn press(state: &mut ClientShellState, code: KeyCode) {
+    state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        code,
+        KeyModifiers::empty(),
+    ))]);
+}
+
+#[test]
+fn the_tags_box_offers_the_tags_in_use_and_narrows_them_as_you_type() {
+    let spaces = vec![
+        space(
+            "ws_a",
+            "alpha",
+            &[(TAGS, "urgent#0,api#1")],
+            AgentStatus::Idle,
+            false,
+        ),
+        space(
+            "ws_b",
+            "beta",
+            &[(TAGS, "backend#2,API#1")],
+            AgentStatus::Idle,
+            false,
+        ),
+        space("ws_c", "gamma", &[], AgentStatus::Idle, true),
+    ];
+    let mut state = shell(&Config::default(), spaces);
+    state.compose(106, 40).expect("frame");
+    let row = space_rect(&state, "ws_c");
+    mouse(&mut state, RIGHT, row.x + 3, row.y);
+    choose(&mut state, "Tags...");
+    // Every tag some row has, each once, by name.
+    assert_eq!(offered(&state), ["api", "backend", "urgent"]);
+    let frame = state.compose(106, 40).expect("frame");
+    let text = frame_rows(&frame).join("\n");
+    assert!(
+        text.contains("backend") && text.contains("tab: take"),
+        "{text}"
+    );
+
+    // Typing narrows the list to the tags that hold what is typed; a start match comes first.
+    type_in_box(&mut state, "b");
+    assert_eq!(offered(&state), ["backend"]);
+    type_in_box(&mut state, "E");
+    assert_eq!(offered(&state), ["backend", "urgent"]);
+    // Tab takes the marked one, and the box is ready for the next tag.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Tab);
+    assert_eq!(editor_text(&state), "urgent,");
+    // A tag already in the box is not offered again. Only what is after the last comma counts.
+    assert_eq!(offered(&state), ["api", "backend"]);
+    type_in_box(&mut state, "urgent, ba");
+    assert_eq!(offered(&state), ["backend"]);
+    press(&mut state, KeyCode::Tab);
+    assert_eq!(editor_text(&state), "urgent, backend,");
+    // A tag taken from the list comes with its colour.
+    let sent = submit_tags_editor(&mut state, "urgent, backend, ");
+    assert_eq!(
+        token_patch(&sent[0]),
+        ("ws_c", vec![(TAGS, Some("urgent#0,backend#2"))])
+    );
+}
+
+#[test]
+fn a_click_on_an_offered_tag_takes_it() {
+    let spaces = vec![
+        space(
+            "ws_a",
+            "alpha",
+            &[(TAGS, "api#1")],
+            AgentStatus::Idle,
+            false,
+        ),
+        space("ws_c", "gamma", &[], AgentStatus::Idle, true),
+    ];
+    let mut state = shell(&Config::default(), spaces);
+    state.compose(106, 40).expect("frame");
+    let row = space_rect(&state, "ws_c");
+    mouse(&mut state, RIGHT, row.x + 3, row.y);
+    choose(&mut state, "Tags...");
+    state.compose(106, 40).expect("frame");
+    let (rect, _) = state.hits.context_menu_rows[0];
+    mouse(&mut state, DOWN, rect.x + 1, rect.y);
+    assert_eq!(editor_text(&state), "api,");
+    assert!(state.overlay.is_some(), "the box stays open");
+}

@@ -1932,6 +1932,25 @@ impl ClientShellState {
             if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                 return;
             }
+            // Ring: a click on a tag offered under the tags box takes it.
+            let offered = self
+                .hits
+                .context_menu_rows
+                .iter()
+                .find(|(rect, _)| super::contains(*rect, point))
+                .map(|(_, index)| *index);
+            if let (Some(index), Some(ClientShellOverlay::Rename(rename))) =
+                (offered, self.overlay.as_mut())
+            {
+                if let Some((name, _)) = super::ring_tags::suggestions(rename).get(index) {
+                    rename.input = super::text_editor::TextEditor::new(
+                        &super::ring_tags::taken(rename.input.as_str(), name),
+                        false,
+                    );
+                    outcome.repaint = true;
+                }
+                return;
+            }
             if super::contains(self.hits.overlay_primary, point) {
                 match self.overlay.as_ref() {
                     Some(ClientShellOverlay::Rename(_)) => self.save_rename_overlay(outcome),
